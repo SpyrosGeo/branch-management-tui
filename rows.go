@@ -10,7 +10,7 @@ import (
 type Row struct {
 	Group  string
 	Count  int  // group title only: tickets shown in the group
-	Folded bool // group title only
+	Folded bool // group title: tickets hidden; ticket row: branches hidden
 	Ticket *Ticket
 	Branch *Branch
 }
@@ -26,8 +26,9 @@ func statusRank(s string) int {
 	return 2
 }
 
-// buildRows groups tickets by status. A group with a filter match is unfolded while the filter is set.
-func buildRows(tickets []Ticket, filter string, folded map[string]bool) []Row {
+// buildRows groups tickets by status. A group or ticket with a filter match is unfolded while the filter is set.
+// collapsed holds ticket keys whose branches are hidden; only tickets with more than one branch collapse.
+func buildRows(tickets []Ticket, filter string, folded, collapsed map[string]bool) []Row {
 	f := strings.ToLower(filter)
 	hit := func(s ...string) bool {
 		for _, x := range s {
@@ -55,7 +56,11 @@ func buildRows(tickets []Ticket, filter string, folded map[string]bool) []Row {
 		if _, ok := groups[t.Status]; !ok {
 			order = append(order, t.Status)
 		}
-		groups[t.Status] = append(append(groups[t.Status], Row{Group: t.Status, Ticket: t}), branches...)
+		isCollapsed := collapsed[t.Key] && len(t.Branches) > 1 && filter == ""
+		groups[t.Status] = append(groups[t.Status], Row{Group: t.Status, Ticket: t, Folded: isCollapsed})
+		if !isCollapsed {
+			groups[t.Status] = append(groups[t.Status], branches...)
+		}
 	}
 	sort.SliceStable(order, func(a, b int) bool {
 		ra, rb := statusRank(order[a]), statusRank(order[b])

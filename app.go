@@ -12,7 +12,7 @@ import (
 var navHelp = [][2]string{
 	{"j/k ↑/↓", "move"},
 	{"g/G", "top/bottom"},
-	{"enter/space", "fold/unfold group"},
+	{"enter/space", "fold/unfold group or ticket's branches"},
 	{"h/l ←/→", "fold/unfold current group"},
 	{"/", "filter (Esc clears)"},
 	{"r", "refresh"},
@@ -94,6 +94,7 @@ type model struct {
 	actions   []Action
 	tickets   []Ticket
 	folded    map[string]bool // by status; kept across refreshes
+	collapsed map[string]bool // ticket keys with branches hidden; kept across refreshes
 	loading   bool
 	status    statusMsg
 	cursor    int
@@ -108,7 +109,7 @@ type model struct {
 }
 
 func newModel(load func() ([]Ticket, error), actions []Action) model {
-	return model{load: load, actions: actions, folded: map[string]bool{}, loading: true, height: 24}
+	return model{load: load, actions: actions, folded: map[string]bool{}, collapsed: map[string]bool{}, loading: true, height: 24}
 }
 
 func (m model) Init() tea.Cmd { return m.fetch() }
@@ -120,7 +121,7 @@ func (m model) fetch() tea.Cmd {
 	}
 }
 
-func (m model) rows() []Row { return buildRows(m.tickets, m.filter, m.folded) }
+func (m model) rows() []Row { return buildRows(m.tickets, m.filter, m.folded, m.collapsed) }
 
 func (m model) sel(n int) int { return max(0, min(m.cursor, n-1)) }
 
@@ -260,8 +261,11 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.fetch()
 		}
 	case "enter", " ":
-		if row.Group != "" && row.Ticket == nil {
+		switch {
+		case row.Group != "" && row.Ticket == nil:
 			m = m.setFold(row.Group, !m.folded[row.Group])
+		case row.Ticket != nil && row.Branch == nil && len(row.Ticket.Branches) > 1:
+			m.collapsed[row.Ticket.Key] = !m.collapsed[row.Ticket.Key]
 		}
 	case "h", "left":
 		if row.Group != "" {
@@ -539,7 +543,7 @@ func (m model) View() string {
 		}
 	default:
 		for i := start; i < min(start+height, len(rows)); i++ {
-			lines = append(lines, trunc.Render(rowLine(rows[i], i == sel)))
+			lines = append(lines, trunc.Render(rowLine(rows[i], i == sel, m.width)))
 		}
 	}
 
@@ -587,13 +591,18 @@ func prLabel(p PR) (string, lipgloss.Style) {
 }
 
 // rowLine renders a row; the active row is plain inverse text since nested colors would reset the inverse.
-func rowLine(r Row, active bool) string {
+// A group title is a divider rule filling width, so sections stand apart.
+func rowLine(r Row, active bool, width int) string {
 	if r.Ticket == nil {
 		arrow := "▾"
 		if r.Folded {
 			arrow = "▸"
 		}
-		text := fmt.Sprintf("%s %s (%d)", arrow, r.Group, r.Count)
+		if width == 0 {
+			width = 80
+		}
+		text := fmt.Sprintf("── %s %s (%d) ", arrow, r.Group, r.Count)
+		text += strings.Repeat("─", max(0, width-lipgloss.Width(text)))
 		if active {
 			return inverse.Render(text)
 		}
@@ -629,6 +638,9 @@ func rowLine(r Row, active bool) string {
 	}
 
 	note := ""
+	if r.Folded {
+		note = fmt.Sprintf(" — %d branches hidden", len(t.Branches))
+	}
 	if len(t.Branches) == 0 {
 		note = " — no branch"
 		if t.BranchError != "" {

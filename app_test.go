@@ -45,7 +45,7 @@ func setup(t *testing.T) (tea.Model, *[]string) {
 func TestAppRendersTree(t *testing.T) {
 	m, _ := setup(t)
 	out := m.View()
-	for _, s := range []string{"▾ In Progress (1)", "▾ Blocked (1)", "A-1", "[Blocked]", "feature/A-1-login", "no branch"} {
+	for _, s := range []string{"── ▾ In Progress (1) ──", "── ▾ Blocked (1) ──", "A-1", "[Blocked]", "feature/A-1-login", "no branch"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("missing %q in\n%s", s, out)
 		}
@@ -485,5 +485,17 @@ func TestWithKeymapRejectsBadBindings(t *testing.T) {
 		if _, err := withKeymap(as, km); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", keymap, err)
 		}
+	}
+}
+
+func TestAppCollapsesTicketBranches(t *testing.T) {
+	m, _ := setup(t)
+	m = press(m, "j", "enter")
+	if out := m.View(); strings.Contains(out, "A-1-api") || !strings.Contains(out, "2 branches hidden") {
+		t.Errorf("enter on ticket should hide branches:\n%s", out)
+	}
+	m = press(m, "r", "space")
+	if !strings.Contains(m.View(), "A-1-api") {
+		t.Errorf("space should show branches:\n%s", m.View())
 	}
 }

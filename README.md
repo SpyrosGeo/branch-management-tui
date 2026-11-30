@@ -36,7 +36,7 @@ go test ./...
 
 ## Keys
 
-`j/k` or arrows move, `g/G` top/bottom, `enter`/`space` fold or unfold a group, `h/l` fold/unfold the current group, `/` filter (Esc clears), `r` refresh, `y` copy branch, `Y` copy ticket URL, `s` show description and comments in a popup (`j/k` scroll, `c` fold/unfold comments, `esc` close), `o` open ticket in browser, `b` open the branch's PR (open, else merged) or branch page in Bitbucket, `t` transition the ticket (transitions that need extra fields open the ticket in the browser instead), `a` assign to me, unassign or pick an assignable user, `p` open a PR from the branch into a target branch (`Other…` lets you type one; an existing open PR into that target opens instead), `?` help, `q` quit.
+`j/k` or arrows move, `g/G` top/bottom, `enter`/`space` fold or unfold a group (on a ticket with several branches: hide or show its branches), `h/l` fold/unfold the current group, `/` filter (Esc clears), `r` refresh, `y` copy branch, `Y` copy ticket URL, `s` show description and comments in a popup (`j/k` scroll, `c` fold/unfold comments, `esc` close), `o` open ticket in browser, `b` open the branch's PR (open, else merged) or branch page in Bitbucket, `t` transition the ticket (transitions that need extra fields open the ticket in the browser instead), `a` assign to me, unassign or pick an assignable user, `p` open a PR from the branch into a target branch (`Other…` lets you type one; an existing open PR into that target opens instead), `?` help, `q` quit.
 
 ## Adding a feature
 
