@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -26,11 +27,12 @@ type BranchSource func(issueID string) ([]Branch, error)
 
 // PullRequest is one pull request as returned by dev-status, before it is attached to a Branch.
 type PullRequest struct {
-	Repo   string
-	Branch string // source branch
-	Status string // OPEN, MERGED or DECLINED
-	Target string // destination branch
-	URL    string
+	Repo    string
+	Branch  string // source branch
+	Status  string // OPEN, MERGED or DECLINED
+	Target  string // destination branch
+	URL     string
+	Updated time.Time
 }
 
 // PRSource is a swappable source of pull requests for an issue.
@@ -77,6 +79,7 @@ type devStatusPRResponse struct {
 			Status         string `json:"status"`
 			RepositoryName string `json:"repositoryName"`
 			URL            string `json:"url"`
+			LastUpdate     string `json:"lastUpdate"`
 			Source         struct {
 				Branch string `json:"branch"`
 			} `json:"source"`
@@ -205,10 +208,20 @@ func (j *Jira) PullRequests(issueID string) ([]PullRequest, error) {
 	var out []PullRequest
 	for _, d := range data.Detail {
 		for _, p := range d.PullRequests {
-			out = append(out, PullRequest{Repo: p.RepositoryName, Branch: p.Source.Branch, Status: p.Status, Target: p.Destination.Branch, URL: p.URL})
+			out = append(out, PullRequest{Repo: p.RepositoryName, Branch: p.Source.Branch, Status: p.Status, Target: p.Destination.Branch, URL: p.URL, Updated: parseUpdated(p.LastUpdate)})
 		}
 	}
 	return out, nil
+}
+
+// parseUpdated reads dev-status lastUpdate; a missing or unknown format gives zero, so the label shows no date.
+func parseUpdated(s string) time.Time {
+	for _, layout := range []string{"2006-01-02T15:04:05.000-0700", time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 // IssueDetail fetches a ticket's description and comments.
@@ -381,16 +394,40 @@ func writeADF(b *strings.Builder, n adf) {
 }
 
 // attachPRs adds open and merged pull requests to their source branch; declined ones are dropped.
+// Merges into the same target keep only the latest. Open PRs come first, then merges newest-first.
 func attachPRs(branches []Branch, prs []PullRequest) {
 	for i := range branches {
 		b := &branches[i]
+		latest := map[string]int{} // target -> index in b.PRs of its kept merge
 		for _, p := range prs {
 			// shortcut: matches on branch name, plus repo when dev-status sends one; upgrade if repos share branch names without repositoryName.
 			if p.Branch != b.Name || (p.Repo != "" && p.Repo != b.Repo) || (p.Status != "OPEN" && p.Status != "MERGED") {
 				continue
 			}
-			b.PRs = append(b.PRs, PR{Status: p.Status, Target: p.Target, URL: p.URL})
+			pr := PR{Status: p.Status, Target: p.Target, URL: p.URL, Updated: p.Updated}
+			if p.Status == "MERGED" {
+				if k, ok := latest[p.Target]; ok {
+					kept := &b.PRs[k]
+					if p.Updated.After(kept.Updated) {
+						pr, *kept = *kept, pr
+					}
+					// The winner borrows the loser's URL when it has none, so b still opens a PR into this target.
+					if !isWebURL(kept.URL) {
+						kept.URL = pr.URL
+					}
+					continue
+				}
+				latest[p.Target] = len(b.PRs)
+			}
+			b.PRs = append(b.PRs, pr)
 		}
+		sort.SliceStable(b.PRs, func(x, y int) bool {
+			px, py := b.PRs[x], b.PRs[y]
+			if px.Status != py.Status {
+				return px.Status == "OPEN"
+			}
+			return px.Status == "MERGED" && px.Updated.After(py.Updated)
+		})
 	}
 }
 

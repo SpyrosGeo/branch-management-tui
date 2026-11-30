@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 type Branch struct {
 	Name string
 	Repo string
@@ -12,6 +14,8 @@ type PR struct {
 	Status string // "OPEN" or "MERGED"
 	Target string // destination branch
 	URL    string // empty when dev-status sends none
+	// Updated is dev-status lastUpdate; for a merged PR it stands in for the merge date. Zero when missing.
+	Updated time.Time
 }
 
 type Ticket struct {

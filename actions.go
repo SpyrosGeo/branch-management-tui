@@ -65,7 +65,7 @@ func isWebURL(u string) bool {
 	return strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")
 }
 
-// bitbucketURL prefers the open PR, then a merged PR, then the branch page.
+// bitbucketURL prefers the open PR, then the latest merged PR (attachPRs sorts them newest-first), then the branch page.
 func bitbucketURL(b *Branch) (string, error) {
 	for _, status := range []string{"OPEN", "MERGED"} {
 		for _, p := range b.PRs {

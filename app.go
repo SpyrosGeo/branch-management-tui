@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -585,7 +586,16 @@ func (m model) View() string {
 
 func prLabel(p PR) (string, lipgloss.Style) {
 	if p.Status == "MERGED" {
-		return "merged → " + p.Target, green
+		label := "merged → " + p.Target
+		if !p.Updated.IsZero() {
+			d := p.Updated.Local()
+			layout := "2 Jan"
+			if d.Year() != time.Now().Year() {
+				layout = "2 Jan 2006"
+			}
+			label += " (" + d.Format(layout) + ")"
+		}
+		return label, green
 	}
 	return "PR open → " + p.Target, cyan
 }

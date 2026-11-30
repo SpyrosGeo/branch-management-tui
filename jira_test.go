@@ -150,12 +150,70 @@ func TestPullRequestsAttachToBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	attachPRs(branches, prs)
-	if got := branches[0].PRs; !reflect.DeepEqual(got, []PR{{Status: "MERGED", Target: "develop", URL: "https://bitbucket.org/pmmretail/mediamarkt/pull-requests/120"}}) {
+	// Two merges into develop collapse to the later one, #120.
+	merged := time.Date(2026, 11, 20, 10, 0, 0, 0, time.FixedZone("", 0)) // how time.Parse stores "+0000"
+	if got := branches[0].PRs; !reflect.DeepEqual(got, []PR{{Status: "MERGED", Target: "develop", URL: "https://bitbucket.org/pmmretail/mediamarkt/pull-requests/120", Updated: merged}}) {
 		t.Errorf("merged branch %v", got)
 	}
 	// The declined PR into develop is dropped; the open one into main stays.
 	if got := branches[1].PRs; !reflect.DeepEqual(got, []PR{{Status: "OPEN", Target: "main"}}) {
 		t.Errorf("followup branch %v", got)
+	}
+}
+
+func TestAttachPRsDedupsMergesAndOrders(t *testing.T) {
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 0, 0, 0, 0, time.UTC) }
+	b := []Branch{{Name: "x", Repo: "r"}, {Name: "y", Repo: "r"}, {Name: "z", Repo: "r"}}
+	attachPRs(b, []PullRequest{
+		{Branch: "x", Status: "MERGED", Target: "develop", URL: "https://bb/d1", Updated: day(1)},
+		{Branch: "x", Status: "MERGED", Target: "main", URL: "https://bb/m1", Updated: day(5)},
+		{Branch: "x", Status: "MERGED", Target: "develop", URL: "https://bb/d3", Updated: day(3)},
+		{Branch: "x", Status: "OPEN", Target: "develop", URL: "https://bb/o"},
+		{Branch: "x", Status: "OPEN", Target: "develop", URL: "https://bb/o2"},
+		{Branch: "x", Status: "MERGED", Target: "develop", URL: "https://bb/d2", Updated: day(2)},
+		// Merge-only branch: b opens the newest merge.
+		{Branch: "y", Status: "MERGED", Target: "develop", URL: "https://bb/y1", Updated: day(1)},
+		{Branch: "y", Status: "MERGED", Target: "qa", URL: "https://bb/y4", Updated: day(4)},
+		// Newest merge without a URL borrows the older one's, in either arrival order.
+		{Branch: "z", Status: "MERGED", Target: "develop", URL: "https://bb/z1", Updated: day(1)},
+		{Branch: "z", Status: "MERGED", Target: "develop", Updated: day(6)},
+		{Branch: "z", Status: "MERGED", Target: "main", Updated: day(5)},
+		{Branch: "z", Status: "MERGED", Target: "main", URL: "https://bb/z2", Updated: day(2)},
+	})
+	urls := func(br Branch) []string {
+		var out []string
+		for _, p := range br.PRs {
+			out = append(out, p.URL)
+		}
+		return out
+	}
+	if got, want := urls(b[0]), []string{"https://bb/o", "https://bb/o2", "https://bb/m1", "https://bb/d3"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("x got %v, want %v", got, want)
+	}
+	if got, want := urls(b[2]), []string{"https://bb/z1", "https://bb/z2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("z got %v, want %v", got, want)
+	}
+	if got := b[2].PRs[0].Updated; !got.Equal(day(6)) {
+		t.Errorf("z kept merge dated %v, want the newest", got)
+	}
+	for i, want := range []string{"https://bb/o", "https://bb/y4", "https://bb/z1"} {
+		if got, _ := bitbucketURL(&b[i]); got != want {
+			t.Errorf("bitbucketURL(%s) = %q, want %q", b[i].Name, got, want)
+		}
+	}
+}
+
+func TestParseUpdated(t *testing.T) {
+	want := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	for _, s := range []string{"2026-11-20T10:00:00.000+0000", "2026-11-20T10:00:00Z", "2026-11-20T10:00:00+00:00"} {
+		if got := parseUpdated(s); !got.Equal(want) {
+			t.Errorf("parseUpdated(%q) = %v", s, got)
+		}
+	}
+	for _, s := range []string{"", "yesterday"} {
+		if got := parseUpdated(s); !got.IsZero() {
+			t.Errorf("parseUpdated(%q) = %v, want zero", s, got)
+		}
 	}
 }
 

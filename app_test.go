@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -497,5 +498,24 @@ func TestAppCollapsesTicketBranches(t *testing.T) {
 	m = press(m, "r", "space")
 	if !strings.Contains(m.View(), "A-1-api") {
 		t.Errorf("space should show branches:\n%s", m.View())
+	}
+}
+
+func TestPRLabelDate(t *testing.T) {
+	now := time.Now()
+	thisYear := time.Date(now.Year(), 3, 20, 12, 0, 0, 0, time.Local)
+	lastYear := thisYear.AddDate(-1, 0, 0)
+	for _, c := range []struct {
+		pr   PR
+		want string
+	}{
+		{PR{Status: "MERGED", Target: "develop", Updated: thisYear}, "merged → develop (20 Mar)"},
+		{PR{Status: "MERGED", Target: "develop", Updated: lastYear}, fmt.Sprintf("merged → develop (20 Mar %d)", lastYear.Year())},
+		{PR{Status: "MERGED", Target: "develop"}, "merged → develop"},
+		{PR{Status: "OPEN", Target: "main", Updated: thisYear}, "PR open → main"},
+	} {
+		if got, _ := prLabel(c.pr); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
 	}
 }
