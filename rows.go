@@ -17,10 +17,14 @@ type Row struct {
 	Branch   *Branch
 }
 
-// statusRank puts the configured statusOrder first, then in-progress, to-do, unknown and done categories.
+// statusRank puts the configured statusOrder first, then in-progress, to-do, unknown and done categories,
+// then Blocked: work nobody can move on goes to the bottom.
 func statusRank(status, category string, order []string) int {
 	if i := slices.Index(order, status); i >= 0 {
 		return i - len(order)
+	}
+	if status == "Blocked" {
+		return 4
 	}
 	switch category {
 	case "indeterminate":

@@ -64,10 +64,10 @@ func TestBuildRowsGroupOrder(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := groups(Config{}), []string{"Blocked(1)", "Code Review(1)", "In Progress(1)", "Issue Found(1)", "To Do(2)", "Odd(1)", "Done(1)"}; !reflect.DeepEqual(got, want) {
+	if got, want := groups(Config{}), []string{"Code Review(1)", "In Progress(1)", "Issue Found(1)", "To Do(2)", "Odd(1)", "Done(1)", "Blocked(1)"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("by category: %v", got)
 	}
-	if got, want := groups(Config{StatusOrder: []string{"Issue Found", "In Progress"}}), []string{"Issue Found(1)", "In Progress(1)", "Blocked(1)", "Code Review(1)", "To Do(2)", "Odd(1)", "Done(1)"}; !reflect.DeepEqual(got, want) {
+	if got, want := groups(Config{StatusOrder: []string{"Issue Found", "In Progress"}}), []string{"Issue Found(1)", "In Progress(1)", "Code Review(1)", "To Do(2)", "Odd(1)", "Done(1)", "Blocked(1)"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("statusOrder first: %v", got)
 	}
 }

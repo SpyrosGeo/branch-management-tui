@@ -30,7 +30,7 @@ Non-secret settings live in `~/.config/branch-tui/config.json` (all optional exc
 
 `keymap` rebinds actions only; navigation keys are fixed. The old ID `copy-url` still works for `copy-ticket`, but not both at once. `show-detail` cannot be bound to `c`, which folds comments in the popup. The app refuses to start on an unknown action ID, an action bound to a navigation key, or two actions on the same key. `prTargets` replaces the default target branches (`master`, `uat`, `qa`).
 
-Status groups are ordered by Jira's status category (in progress, to do, others, done), alphabetically within one, and colored by it. `statusOrder` lists statuses to show first, in that order.
+Status groups are ordered by Jira's status category (in progress, to do, others, done), alphabetically within one, and colored by it; `Blocked` always comes last. `statusOrder` lists statuses to show first, in that order.
 
 `statusTargets` maps a status to the target its tickets should be merged into; each value must be a `prTargets` entry. A ticket in such a status gets `⚠ not all in <target>` while any of its branches is not merged there (an open PR does not count), and `t` puts the transitions into a status whose target every branch is already merged into first.
 
