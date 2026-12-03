@@ -26,6 +26,7 @@ type Ticket struct {
 	// StatusCategory is Jira's category key for Status: "new", "indeterminate" or "done"; empty when unknown.
 	StatusCategory string
 	Assignee       *User // nil when unassigned
+	Mine           bool  // assigned to the current user
 	// Set by an action that took the ticket out of the user's list; it shows dimmed until the next refresh.
 	Away     bool // assigned to someone else, or unassigned
 	Closed   bool // moved to a done-category status

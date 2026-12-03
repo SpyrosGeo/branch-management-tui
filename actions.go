@@ -108,7 +108,7 @@ func openBitbucket(open func(string) error) Action {
 		ID:     "open-bitbucket",
 		Key:    "b",
 		Label:  "view in Bitbucket",
-		Short:  "bitbucket",
+		Short:  "view",
 		On:     OnBranch,
 		Safe:   true,
 		Choose: chooseBranch,
@@ -365,10 +365,18 @@ func assignTicket(users func(key string) ([]User, error), me func() (string, err
 			for _, u := range us {
 				opts = append(opts, u.Name)
 			}
-			c.Pick("Assign "+key, opts, false, func(c ActionContext) error {
+			skip := 0 // "Assign to me" is hidden when the ticket is already the user's
+			if c.Ticket.Mine {
+				skip = 1
+			}
+			now := "unassigned"
+			if a := c.Ticket.Assignee; a != nil {
+				now = a.Name
+			}
+			c.Pick("Assign "+key+" (now: "+now+")", opts[skip:], false, func(c ActionContext) error {
 				var u *User
 				mine := false
-				switch c.Choice {
+				switch c.Choice + skip {
 				case 0:
 					id, err := me()
 					if err != nil {
@@ -377,7 +385,7 @@ func assignTicket(users func(key string) ([]User, error), me func() (string, err
 					u, mine = &User{AccountID: id, Name: "me"}, true
 				case 1:
 				default:
-					u = &us[c.Choice-2]
+					u = &us[c.Choice+skip-2]
 					myID, _ := me() // unknown: treat as someone else, which only dims the row
 					mine = u.AccountID == myID
 				}
@@ -415,6 +423,23 @@ func prURL(b *Branch, target string) (string, error) {
 	return "https://bitbucket.org/" + b.Repo + "/pull-requests/new?" + url.Values{"source": {b.Name}, "dest": {target}}.Encode(), nil
 }
 
+// targetLabels shows each target with the branch's merge mark, as in the merge columns.
+func targetLabels(b *Branch, targets []string) []string {
+	w := 0
+	for _, t := range targets {
+		w = max(w, len(t))
+	}
+	var out []string
+	for _, t := range targets {
+		if mk := branchMark(b, t); mk.sym != "·" {
+			out = append(out, fmt.Sprintf("%-*s  %s", w, t, mk.text(true)))
+		} else {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func openPR(targets []string, open func(string) error) Action {
 	return Action{
 		ID:     "open-pr",
@@ -426,7 +451,7 @@ func openPR(targets []string, open func(string) error) Action {
 		Choose: chooseBranch,
 		Run: func(c ActionContext) error {
 			b := rowBranches(c.Ticket, c.Branch)[c.Choice]
-			c.Pick("Target branch for "+b.Name, targets, true, func(c ActionContext) error {
+			c.Pick("Target branch for "+b.Name, targetLabels(b, targets), true, func(c ActionContext) error {
 				target := c.Text
 				if target == "" {
 					target = targets[c.Choice]

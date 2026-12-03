@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // send feeds msg to the model and runs resulting commands synchronously.
@@ -74,7 +75,7 @@ func TestAppCopyBranchAsksWhichBranch(t *testing.T) {
 	if out := press(tm, "j", "y").View(); !strings.Contains(out, "Branch for A-1") || len(*copied) != 0 {
 		t.Fatalf("ticket with two branches should ask: %v\n%s", *copied, out)
 	}
-	press(tm, "j", "y", "j", "enter")
+	press(tm, "j", "y", "down", "enter")
 	press(tm, "G", "y")
 	if strings.Join(*copied, "|") != "A-1-api|C-3-only" {
 		t.Errorf("copied %v", *copied)
@@ -156,7 +157,7 @@ func TestAppTreeKeys(t *testing.T) {
 	m, copied := setup(t)
 	// branch row: h goes to the ticket, then hides its branches, then goes to the title, then folds the group
 	m = press(m, "j", "j", "j", "h", "h")
-	if out := m.View(); !strings.Contains(out, "2 branches hidden") {
+	if out := m.View(); !strings.Contains(out, "2 hidden") {
 		t.Fatalf("second h should hide the ticket's branches:\n%s", out)
 	}
 	m = press(m, "h", "h")
@@ -203,6 +204,33 @@ func TestAppShowsMergeInfo(t *testing.T) {
 	}
 }
 
+func TestAppMergeColumns(t *testing.T) {
+	day := time.Date(time.Now().Year(), 12, 2, 12, 0, 0, 0, time.Local)
+	ts := fixtureTickets()
+	ts[0].Branches[0].PRs = []PR{{Status: "MERGED", Target: "qa", Updated: day}, {Status: "OPEN", Target: "uat"}, {Status: "MERGED", Target: "develop"}}
+	ts[0].Branches[1].PRs = []PR{{Status: "MERGED", Target: "qa", Updated: day.AddDate(0, 0, -1)}}
+	m := newModel(func() ([]Ticket, error) { return ts, nil }, nil)
+	m.cfg.PRTargets = []string{"master", "uat", "qa"}
+	loaded := send(m, m.Init()())
+	out := send(loaded, tea.WindowSizeMsg{Width: 100, Height: 24}).View()
+	lines := strings.Split(out, "\n")
+	col := func(line, s string) int { return lipgloss.Width(line[:max(0, strings.Index(line, s))]) }
+	title, ticket, branch := lines[0], lines[1], lines[2]
+	if !strings.Contains(title, "master") || !strings.Contains(branch, "merged → develop") {
+		t.Fatalf("headers or extra PR missing:\n%s", out)
+	}
+	if col(branch, "✓ 2 Dec") != col(title, "qa") || col(branch, "◐") != col(title, "uat") || col(branch, "·") != col(title, "master") {
+		t.Errorf("branch marks should sit under their targets:\n%s", out)
+	}
+	if col(ticket, "✓ 2 Dec") != col(title, "qa") || col(ticket, "◐") != col(title, "uat") {
+		t.Errorf("ticket row should combine its branches:\n%s", out)
+	}
+	narrow := send(loaded, tea.WindowSizeMsg{Width: 60, Height: 24}).View()
+	if strings.Contains(narrow, "2 Dec") || !strings.Contains(narrow, "✓") {
+		t.Errorf("narrow terminal should drop dates first:\n%s", narrow)
+	}
+}
+
 func setupActions(t *testing.T, ts []Ticket) (tea.Model, *[]string) {
 	got := &[]string{}
 	rec := func(s string) error { *got = append(*got, s); return nil }
@@ -221,7 +249,7 @@ func TestAppPickerChoosesBranchToOpen(t *testing.T) {
 	if out := m.View(); !strings.Contains(out, "Branch for A-1") || !strings.Contains(out, "> web feature/A-1-login") {
 		t.Fatalf("picker missing:\n%s", out)
 	}
-	m = press(m, "j", "enter")
+	m = press(m, "down", "enter")
 	if len(*opened) != 1 || (*opened)[0] != "https://bitbucket.org/api/branch/A-1-api" {
 		t.Errorf("opened %v", *opened)
 	}
@@ -231,28 +259,64 @@ func TestAppPickerChoosesBranchToOpen(t *testing.T) {
 }
 
 func TestAppPickerCancels(t *testing.T) {
-	for _, key := range []string{"esc", "q"} {
-		m, opened := setupActions(t, fixtureTickets())
-		m = press(m, "j", "b", key)
-		if out := m.View(); len(*opened) != 0 || strings.Contains(out, "Branch for") || !strings.Contains(out, "A-1") {
-			t.Errorf("%s should cancel and keep the app running: %v\n%s", key, *opened, out)
-		}
+	m, opened := setupActions(t, fixtureTickets())
+	m = press(m, "j", "b", "esc")
+	if out := m.View(); len(*opened) != 0 || strings.Contains(out, "Branch for") || !strings.Contains(out, "A-1") {
+		t.Errorf("esc should cancel and keep the app running: %v\n%s", *opened, out)
+	}
+}
+
+func TestAppPickerTypeToSearch(t *testing.T) {
+	m, opened := setupActions(t, fixtureTickets())
+	m = press(m, "j", "b", "A", "P", "I")
+	if out := m.View(); !strings.Contains(out, "> api A-1-api") || strings.Contains(out, "feature/A-1-login") || !strings.Contains(out, "/API▏") {
+		t.Fatalf("typing should filter:\n%s", out)
+	}
+	m = press(m, "esc")
+	if out := m.View(); !strings.Contains(out, "feature/A-1-login") || !strings.Contains(out, "Branch for") {
+		t.Fatalf("first esc should clear the search only:\n%s", out)
+	}
+	press(m, "q", "backspace", "a", "p", "enter")
+	if strings.Join(*opened, "|") != "https://bitbucket.org/api/branch/A-1-api" {
+		t.Errorf("q should type, and the filtered choice should map to its branch: %v", *opened)
 	}
 }
 
 func TestAppPickerMovesUp(t *testing.T) {
 	m, opened := setupActions(t, fixtureTickets())
-	press(m, "j", "b", "j", "k", "enter")
+	press(m, "j", "b", "down", "up", "enter")
 	if len(*opened) != 1 || (*opened)[0] != "https://bitbucket.org/web/branch/feature/A-1-login" {
 		t.Errorf("opened %v", *opened)
 	}
 }
 
-func TestAppFooterFitsEightyColumns(t *testing.T) {
+func TestAppHelpSections(t *testing.T) {
+	m, _ := setupActions(t, fixtureTickets())
+	mm := m.(model)
+	mm.actions, _ = withKeymap(append(mm.actions, showDetail(nil)), map[string]string{"copy-branch": "c"})
+	out := press(mm, "?").View()
+	for _, s := range []string{"List", "Picker", "Popup", "c           copy branch [branch]", "Y           copy ticket key, URL or key and summary [ticket]", "type to filter", "s/esc/q"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("missing %q in\n%s", s, out)
+		}
+	}
+}
+
+func TestAppFooterFollowsRow(t *testing.T) {
 	m, _ := setupActions(t, fixtureTickets())
 	m = send(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	if out := m.View(); !strings.Contains(out, "b Y y · space fold") || !strings.Contains(out, "? help · q quit") {
-		t.Errorf("footer cut:\n%s", out)
+	footer := func(m tea.Model) string { lines := strings.Split(m.View(), "\n"); return lines[len(lines)-1] }
+	for keys, want := range map[string]string{
+		"":  "space fold · / filter · ? help",
+		"j": "b view · Y copy · y branch · space fold · / filter · ? help",
+		"G": "Y copy · space fold · / filter · ? help",
+	} {
+		if got := footer(press(m, strings.Fields(keys)...)); got != want {
+			t.Errorf("%q: footer %q, want %q", keys, got, want)
+		}
+	}
+	if got := footer(press(send(m, tea.WindowSizeMsg{Width: 30, Height: 24}), "j")); got != "b view · Y copy · ? help" {
+		t.Errorf("narrow footer %q", got)
 	}
 }
 
@@ -343,11 +407,11 @@ func TestAppPickerScrollsWithCursor(t *testing.T) {
 	m, _ := setupActions(t, ts)
 	m = send(m, tea.WindowSizeMsg{Width: 80, Height: 10})
 	m = press(m, "j", "b")
-	if out := m.View(); strings.Contains(out, "extra-19") || !strings.Contains(out, "esc/q cancel") {
+	if out := m.View(); strings.Contains(out, "extra-19") || !strings.Contains(out, "esc cancel") {
 		t.Errorf("picker should fit the screen:\n%s", out)
 	}
 	for range 21 {
-		m = press(m, "j")
+		m = press(m, "down")
 	}
 	if out := m.View(); !strings.Contains(out, "> web extra-19") || strings.Contains(out, "feature/A-1-login") || strings.Contains(out, "▾") {
 		t.Errorf("picker should scroll to the cursor:\n%s", out)
@@ -484,7 +548,7 @@ func TestAppTransitionUpdatesRow(t *testing.T) {
 
 func TestAppTransitionNeedingFieldsOpensBrowser(t *testing.T) {
 	m, got := setupTicketActions(t, fixtureTickets())
-	out := press(m, "j", "t", "G", "j", "j", "j", "enter").View()
+	out := press(m, "j", "t", "down", "down", "down", "enter").View()
 	if strings.Join(*got, "|") != "https://x.atlassian.net/browse/A-1" || !strings.Contains(out, `A-1: "Close" needs fields, opened in browser`) || !strings.Contains(out, "[In Progress]") {
 		t.Errorf("got %v\n%s", *got, out)
 	}
@@ -492,7 +556,7 @@ func TestAppTransitionNeedingFieldsOpensBrowser(t *testing.T) {
 
 func TestAppTicketLeavingListStaysDimmed(t *testing.T) {
 	m, _ := setupTicketActions(t, fixtureTickets())
-	out := press(m, "j", "t", "j", "j", "j", "j", "enter").View()
+	out := press(m, "j", "t", "fin", "enter").View()
 	if !strings.Contains(out, "── ▾ Done (1)") || !strings.Contains(out, "A-1 [Done] Login page — gone on refresh") {
 		t.Errorf("done ticket should move and dim:\n%s", out)
 	}
@@ -500,8 +564,8 @@ func TestAppTicketLeavingListStaysDimmed(t *testing.T) {
 		keys []string
 		note string
 	}{
-		{[]string{"j", "enter"}, "Login page — unassigned · gone on refresh"},
-		{[]string{"j", "j", "enter"}, "Login page — → Ann · gone on refresh"},
+		{[]string{"down", "enter"}, "Login page — unassigned · gone on refresh"},
+		{[]string{"ann", "enter"}, "Login page — → Ann · gone on refresh"},
 		{[]string{"enter"}, ""},
 	} {
 		m, _ := setupTicketActions(t, fixtureTickets())
@@ -515,14 +579,53 @@ func TestAppTicketLeavingListStaysDimmed(t *testing.T) {
 	}
 }
 
+func TestAppShowsOtherAssignee(t *testing.T) {
+	ts := fixtureTickets()
+	ts[0].Assignee = &User{"u1", "Ann"}
+	ts[1].Assignee, ts[1].Mine = &User{"me-id", "Me Myself"}, true
+	m := newModel(func() ([]Ticket, error) { return ts, nil }, nil)
+	out := send(m, m.Init()()).View()
+	if !strings.Contains(out, "Login page  Ann") || strings.Contains(out, "Me Myself") {
+		t.Errorf("only someone else's name should show:\n%s", out)
+	}
+}
+
+func TestAppAssignPickerShowsCurrentAssignee(t *testing.T) {
+	for _, c := range []struct {
+		assignee *User
+		mine     bool
+		title    string
+		toMe     bool
+	}{
+		{nil, false, "Assign A-1 (now: unassigned)", true},
+		{&User{"u1", "Ann"}, false, "Assign A-1 (now: Ann)", true},
+		{&User{"me-id", "Me Myself"}, true, "Assign A-1 (now: Me Myself)", false},
+	} {
+		ts := fixtureTickets()
+		ts[0].Assignee, ts[0].Mine = c.assignee, c.mine
+		m, got := setupTicketActions(t, ts)
+		m = press(m, "j", "a")
+		out := m.View()
+		if !strings.Contains(out, c.title) || strings.Contains(out, "Assign to me") != c.toMe {
+			t.Errorf("want %q, assign to me %v:\n%s", c.title, c.toMe, out)
+		}
+		if !c.toMe {
+			press(m, "enter")
+			if strings.Join(*got, "|") != "assign A-1 " {
+				t.Errorf("first option should unassign: %v", *got)
+			}
+		}
+	}
+}
+
 func TestAppAssign(t *testing.T) {
 	for _, c := range []struct {
 		keys       []string
 		want, note string
 	}{
 		{nil, "assign A-1 me-id", "A-1 → me"},
-		{[]string{"j"}, "assign A-1 ", "A-1 unassigned"},
-		{[]string{"j", "j"}, "assign A-1 u1", "A-1 → Ann"},
+		{[]string{"down"}, "assign A-1 ", "A-1 unassigned"},
+		{[]string{"down", "down"}, "assign A-1 u1", "A-1 → Ann"},
 	} {
 		m, got := setupTicketActions(t, fixtureTickets())
 		m = press(m, "j", "a")
@@ -543,10 +646,10 @@ func TestAppOpenPRChainsBranchAndTargetPickers(t *testing.T) {
 		t.Fatalf("branch picker missing:\n%s", m.View())
 	}
 	m = press(m, "enter")
-	if out := m.View(); !strings.Contains(out, "Target branch for feature/A-1-login") || !strings.Contains(out, "Other…") {
+	if out := m.View(); !strings.Contains(out, "Target branch for feature/A-1-login") || !strings.Contains(out, "master") {
 		t.Fatalf("target picker missing:\n%s", out)
 	}
-	out := press(m, "j", "enter").View()
+	out := press(m, "down", "enter").View()
 	want := "https://bitbucket.org/web/pull-requests/new?dest=uat&source=feature%2FA-1-login"
 	if strings.Join(*got, "|") != want || !strings.Contains(out, "opened "+want) {
 		t.Errorf("got %v\n%s", *got, out)
@@ -555,21 +658,35 @@ func TestAppOpenPRChainsBranchAndTargetPickers(t *testing.T) {
 
 func TestAppOpenPRTypedTarget(t *testing.T) {
 	m, got := setupTicketActions(t, fixtureTickets())
-	m = press(m, "j", "j", "p", "G", "j", "j", "j", "enter")
-	if !strings.Contains(m.View(), "type a name") {
-		t.Fatalf("text input missing:\n%s", m.View())
+	m = press(m, "j", "j", "p", "q", "a")
+	if out := m.View(); !strings.Contains(out, "> qa") || strings.Contains(out, "use \"qa\"") {
+		t.Fatalf("an exact match needs no typed entry:\n%s", out)
 	}
-	m = press(m, "enter") // empty: stays open
-	m = press(m, "space", "r", "e", "l", "x")
-	m = send(m, tea.KeyMsg{Type: tea.KeyBackspace})
-	press(m, "/", "1", "enter")
+	m = press(m, "space", "r", "e", "l", "x", "backspace")
+	if out := m.View(); !strings.Contains(out, "> use \"qa rel\"") || strings.Contains(out, "uat") {
+		t.Fatalf("typed entry missing:\n%s", out)
+	}
+	m = press(m, "backspace", "backspace", "backspace", "backspace", "backspace", "backspace")
+	press(m, "r", "e", "l", "/", "1", "enter")
 	if strings.Join(*got, "|") != "https://bitbucket.org/web/pull-requests/new?dest=rel%2F1&source=feature%2FA-1-login" {
 		t.Errorf("got %v", *got)
 	}
-	m, got = setupTicketActions(t, fixtureTickets())
-	out := press(m, "j", "j", "p", "k", "k", "k", "j", "j", "j", "enter", "q", "esc").View()
-	if len(*got) != 0 || strings.Contains(out, "Target branch") {
-		t.Errorf("esc should cancel typing: %v\n%s", *got, out)
+}
+
+func TestAppOpenPRPickerShowsMarks(t *testing.T) {
+	ts := fixtureTickets()
+	ts[0].Branches[0].PRs = []PR{{Status: "MERGED", Target: "qa", Updated: time.Date(time.Now().Year(), 12, 2, 12, 0, 0, 0, time.Local)}, {Status: "OPEN", Target: "uat"}}
+	m, got := setupTicketActions(t, ts)
+	m = press(m, "j", "j", "p")
+	if out := m.View(); !strings.Contains(out, "qa      ✓ 2 Dec") || !strings.Contains(out, "uat     ◐") || !strings.Contains(out, "> master\n") && !strings.Contains(out, "> master ") {
+		t.Fatalf("marks missing:\n%s", out)
+	}
+	if out := press(m, "q", "a").View(); strings.Contains(out, "use \"qa\"") {
+		t.Errorf("a marked option still matches its target exactly:\n%s", out)
+	}
+	press(m, "q", "a", "enter")
+	if !strings.Contains(strings.Join(*got, "|"), "dest=qa") {
+		t.Errorf("got %v", *got)
 	}
 }
 
@@ -577,7 +694,7 @@ func TestAppOpenPRPrefersOpenPR(t *testing.T) {
 	ts := fixtureTickets()
 	ts[0].Branches[0].PRs = []PR{{Status: "OPEN", Target: "qa", URL: "https://bb/pr/9"}, {Status: "MERGED", Target: "master", URL: "https://bb/pr/1"}}
 	m, got := setupTicketActions(t, ts)
-	press(m, "j", "j", "p", "j", "j", "enter")
+	press(m, "j", "j", "p", "down", "down", "enter")
 	if strings.Join(*got, "|") != "https://bb/pr/9" {
 		t.Errorf("got %v", *got)
 	}
@@ -614,7 +731,7 @@ func TestWithKeymapKeepsOldCopyURLName(t *testing.T) {
 func TestAppCollapsesTicketBranches(t *testing.T) {
 	m, _ := setup(t)
 	m = press(m, "j", "space")
-	if out := m.View(); strings.Contains(out, "A-1-api") || !strings.Contains(out, "2 branches hidden") {
+	if out := m.View(); strings.Contains(out, "A-1-api") || !strings.Contains(out, "2 hidden") {
 		t.Errorf("space on ticket should hide branches:\n%s", out)
 	}
 	m = press(m, "r", "space")

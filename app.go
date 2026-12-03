@@ -3,11 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 var navHelp = [][2]string{
@@ -20,6 +22,12 @@ var navHelp = [][2]string{
 	{"r", "refresh"},
 	{"?", "help"},
 	{"q", "quit"},
+}
+
+var pickerHelp = [][2]string{
+	{"↑/↓ ctrl+j/k", "move"},
+	{"enter", "choose"},
+	{"esc", "clear search, then cancel"},
 }
 
 var (
@@ -77,14 +85,13 @@ type pickMsg struct {
 	row     Row
 	title   string
 	options []string
-	other   bool // adds an "Other…" entry that takes typed text
+	other   bool // typed text that is no option can be chosen
 }
 
 type picker struct {
 	pickMsg
-	cursor int
-	typing bool // "Other…" chosen: keys edit text
-	text   string
+	cursor int    // index into entries()
+	query  string // typed search
 }
 
 type detailView struct {
@@ -111,6 +118,7 @@ type model struct {
 	detail    *detailView
 	width     int
 	height    int
+	cfg       Config // PR targets for the merge columns
 }
 
 func newModel(load func() ([]Ticket, error), actions []Action) model {
@@ -409,48 +417,56 @@ func editText(s string, k tea.KeyMsg) string {
 	return s
 }
 
-func (p picker) entries() []string {
-	if p.other {
-		return append(append([]string(nil), p.options...), "Other…")
-	}
-	return p.options
+// pickEntry is a picker line: an option (choice is its index) or typed text (choice -1).
+type pickEntry struct {
+	label  string
+	choice int
+	text   string
 }
 
+// entries are the options containing the query, plus a use "<query>" entry when free text is allowed and no option is the query.
+func (p picker) entries() []pickEntry {
+	q := strings.TrimSpace(p.query)
+	var out []pickEntry
+	exact := false
+	for i, o := range p.options {
+		if strings.Contains(strings.ToLower(o), strings.ToLower(q)) {
+			out = append(out, pickEntry{label: o, choice: i})
+		}
+		// "qa  ✓ 2 Dec" is exactly "qa": a label's text before two spaces is its name.
+		exact = exact || strings.EqualFold(strings.SplitN(o, "  ", 2)[0], q)
+	}
+	if p.other && q != "" && !exact {
+		out = append(out, pickEntry{label: fmt.Sprintf("use %q", q), choice: -1, text: q})
+	}
+	return out
+}
+
+// pickKey: typing filters, arrows or ctrl+j/k move, esc clears the search, then closes.
 func (m model) pickKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	p := *m.pick
-	if p.typing {
-		switch k.Type {
-		case tea.KeyEsc:
-			m.pick = nil
-			return m, nil
-		case tea.KeyEnter:
-			text := strings.TrimSpace(p.text)
-			if text == "" {
-				return m, nil
-			}
-			m.pick, m.busy, m.status = nil, true, statusMsg{}
-			return m, runAction(p.action, p.row, -1, text)
-		default:
-			p.text = editText(p.text, k)
-		}
-		m.pick = &p
-		return m, nil
-	}
+	es := p.entries()
 	switch k.String() {
-	case "j", "down":
-		p.cursor = min(p.cursor+1, len(p.entries())-1)
-	case "k", "up":
+	case "down", "ctrl+j":
+		p.cursor = min(p.cursor+1, len(es)-1)
+	case "up", "ctrl+k":
 		p.cursor = max(p.cursor-1, 0)
 	case "enter":
-		if p.other && p.cursor == len(p.options) {
-			p.typing = true
+		if len(es) == 0 {
 			break
 		}
-		m.pick, m.busy, m.status = nil, true, statusMsg{}
-		return m, runAction(p.action, p.row, p.cursor, "")
-	case "esc", "q":
-		m.pick = nil
-		return m, nil
+		e := es[min(p.cursor, len(es)-1)]
+		return m.choose(p.action, p.row, e.choice, e.text)
+	case "esc":
+		if p.query == "" {
+			m.pick = nil
+			return m, nil
+		}
+		p.query, p.cursor = "", 0
+	default:
+		if q := editText(p.query, k); q != p.query {
+			p.query, p.cursor = q, 0
+		}
 	}
 	m.pick = &p
 	return m, nil
@@ -611,7 +627,7 @@ func runAction(a Action, row Row, choice int, text string) tea.Cmd {
 				edits = append(edits, func(t *Ticket) { t.Status, t.StatusCategory, t.Closed = s, cat, cat == "done" })
 			},
 			SetAssignee: func(u *User, mine bool) {
-				edits = append(edits, func(t *Ticket) { t.Assignee, t.Away = u, !mine })
+				edits = append(edits, func(t *Ticket) { t.Assignee, t.Mine, t.Away = u, mine, !mine })
 			},
 			Pick: func(title string, options []string, other bool, then func(ActionContext) error) {
 				a.Choose, a.Run = nil, then
@@ -640,36 +656,48 @@ func runAction(a Action, row Row, choice int, text string) tea.Cmd {
 func (m model) View() string {
 	trunc := lipgloss.NewStyle().MaxWidth(m.width)
 	if m.help {
-		lines := []string{lipgloss.NewStyle().Bold(true).Render("Keys")}
-		entries := navHelp
+		bold := lipgloss.NewStyle().Bold(true)
+		section := func(title string, entries [][2]string, extra ...string) string {
+			lines := []string{bold.Render(title)}
+			for _, e := range entries {
+				lines = append(lines, cyan.Render(fmt.Sprintf("%-12s", e[0]))+e[1])
+			}
+			return strings.Join(append(lines, extra...), "\n")
+		}
+		list := navHelp
 		for _, a := range m.actions {
-			entries = append(entries, [2]string{a.Key, a.Label})
+			on := "[ticket]"
+			if a.On == OnBranch {
+				on = "[branch]"
+			}
+			list = append(list, [2]string{a.Key, a.Label + " " + dim.Render(on)})
 		}
-		for _, e := range entries {
-			lines = append(lines, cyan.Render(fmt.Sprintf("%-12s", e[0]))+e[1])
-		}
-		lines = append(lines, dim.Render("any key to close"))
-		return box.Render(strings.Join(lines, "\n"))
+		right := section("Picker", pickerHelp, "type to filter") + "\n\n" + section("Popup", [][2]string{
+			{"j/k g/G", "scroll"},
+			{"c/enter/spc", "fold/unfold comments"},
+			{strings.TrimPrefix(m.actionKey("show-detail")+"/esc/q", "/"), "close"},
+		}, "action keys act on the popup's ticket")
+		body := lipgloss.JoinHorizontal(lipgloss.Top, section("List", list), "    ", right)
+		return box.Render(body + "\n" + dim.Render("any key to close"))
 	}
 	if p := m.pick; p != nil {
-		lines := []string{lipgloss.NewStyle().Bold(true).Render(p.title)}
-		if p.typing {
-			lines = append(lines, "> "+p.text+"▏", dim.Render("type a name · enter choose · esc cancel"))
-			return box.Render(strings.Join(lines, "\n"))
-		}
+		lines := []string{lipgloss.NewStyle().Bold(true).Render(p.title), green.Render("/" + p.query + "▏")}
 		opts := p.entries()
-		// Window of options around the cursor; 4 lines go to the border, title and hint.
-		h := max(1, m.height-4)
+		if len(opts) == 0 {
+			lines = append(lines, dim.Render("  no match"))
+		}
+		// Window of options around the cursor; 5 lines go to the border, title, search and hint.
+		h := max(1, m.height-5)
 		start := max(0, min(p.cursor-h/2, len(opts)-h))
 		for i := start; i < min(start+h, len(opts)); i++ {
-			o := opts[i]
+			o := opts[i].label
 			if i == p.cursor {
 				lines = append(lines, inverse.Render("> "+o))
 			} else {
 				lines = append(lines, "  "+o)
 			}
 		}
-		lines = append(lines, dim.Render("j/k move · enter choose · esc/q cancel"))
+		lines = append(lines, dim.Render("type to filter · ↑/↓ move · enter choose · esc cancel"))
 		return box.Render(strings.Join(lines, "\n"))
 	}
 
@@ -695,7 +723,7 @@ func (m model) View() string {
 		}
 	default:
 		for i := start; i < min(start+height, len(rows)); i++ {
-			lines = append(lines, trunc.Render(rowLine(rows[i], i == sel, m.width)))
+			lines = append(lines, trunc.Render(m.rowLine(rows[i], i == sel)))
 		}
 	}
 
@@ -707,19 +735,34 @@ func (m model) View() string {
 		}
 		filterLine = green.Render("/" + m.filter + cur)
 	}
-	// Action keys only, so "? help" fits at 80 columns; help lists the labels.
-	var keys []string
-	for _, a := range m.actions {
-		keys = append(keys, a.Key)
+	var row Row
+	if len(rows) > 0 {
+		row = rows[sel]
 	}
-	var footer []string
-	if len(keys) > 0 {
-		footer = append(footer, strings.Join(keys, " "))
-	}
-	footer = append(footer, "space fold", "/ filter", "r refresh", "? help", "q quit")
-
-	lines = append(lines, filterLine, m.statusLine(), trunc.Render(dim.Render(strings.Join(footer, " · "))))
+	lines = append(lines, filterLine, m.statusLine(), dim.Render(m.footer(row)))
 	return strings.Join(lines, "\n")
+}
+
+// footer lists the actions valid on row, then fold and filter, cut from the right to fit; "? help" always stays.
+func (m model) footer(row Row) string {
+	var parts []string
+	for _, a := range m.actions {
+		if row.Ticket != nil && (a.On != OnBranch || len(row.Ticket.Branches) > 0) {
+			parts = append(parts, a.Key+" "+a.Short)
+		}
+	}
+	parts = append(parts, "space fold", "/ filter")
+	width := m.width
+	if width == 0 {
+		width = 80
+	}
+	for {
+		line := strings.Join(append(parts, "? help"), " · ")
+		if lipgloss.Width(line) <= width || len(parts) == 0 {
+			return line
+		}
+		parts = parts[:len(parts)-1]
+	}
 }
 
 // statusLine is the last action's result, a running action or refresh, or a blank line.
@@ -756,57 +799,178 @@ func prLabel(p PR) (string, lipgloss.Style) {
 	return "PR open → " + p.Target, cyan
 }
 
+// mergeMark is what a merge column shows: ✓ merged (with the latest merge date), ◐ PR open, · nothing.
+type mergeMark struct {
+	sym  string
+	when time.Time
+}
+
+// branchMark: an open PR wins over a merge, since it means more work is on its way to the target.
+func branchMark(b *Branch, target string) mergeMark {
+	mk := mergeMark{sym: "·"}
+	for _, p := range b.PRs { // newest first (attachPRs)
+		switch {
+		case p.Target != target:
+		case p.Status == "OPEN":
+			return mergeMark{sym: "◐"}
+		case p.Status == "MERGED" && mk.sym == "·":
+			mk = mergeMark{"✓", p.Updated}
+		}
+	}
+	return mk
+}
+
+// ticketMark combines a ticket's branches: ✓ when every branch is merged, ◐ when some are or a PR is open.
+func ticketMark(t *Ticket, target string) mergeMark {
+	all, some := len(t.Branches) > 0, false
+	var when time.Time
+	for i := range t.Branches {
+		switch mk := branchMark(&t.Branches[i], target); mk.sym {
+		case "✓":
+			some = true
+			if mk.when.After(when) {
+				when = mk.when
+			}
+		case "◐":
+			some, all = true, false
+		default:
+			all = false
+		}
+	}
+	switch {
+	case all:
+		return mergeMark{"✓", when}
+	case some:
+		return mergeMark{sym: "◐"}
+	}
+	return mergeMark{sym: "·"}
+}
+
+func (mk mergeMark) text(dates bool) string {
+	if dates && !mk.when.IsZero() {
+		return mk.sym + " " + shortDate(mk.when)
+	}
+	return mk.sym
+}
+
+func (mk mergeMark) style() lipgloss.Style {
+	switch mk.sym {
+	case "✓":
+		return green
+	case "◐":
+		return cyan
+	}
+	return dim
+}
+
+// shortDate fits a merge column: "2 Jan" this year, "Jan 06" before.
+func shortDate(t time.Time) string {
+	d := t.Local()
+	if d.Year() == time.Now().Year() {
+		return d.Format("2 Jan")
+	}
+	return d.Format("Jan 06")
+}
+
+// columns lays out the merge columns, one per PR target: the width left for the row's text, a column's width,
+// and whether dates fit. Dates go first when the text would get narrower than 40 columns.
+func (m model) columns() (left, col int, dates bool) {
+	width := m.width
+	if width == 0 {
+		width = 80
+	}
+	ts := m.cfg.PRTargets
+	if len(ts) == 0 {
+		return width, 0, false
+	}
+	names := 1
+	for _, t := range ts {
+		names = max(names, lipgloss.Width(t))
+	}
+	col, dates = max(names, len("✓ 20 Dec")-2), true // ✓ is 3 bytes, 1 column
+	if width-len(ts)*(col+2) < 40 {
+		col, dates = names, false
+	}
+	return width - len(ts)*(col+2), col, dates
+}
+
+// cell is one column of a row: plain text for the inverse active row, styled text otherwise.
+type cell struct{ plain, styled string }
+
+// lay fits text into the left width and appends the columns, each two spaces after the last.
+func (m model) lay(text cell, cells []cell, active bool) string {
+	left, col, _ := m.columns()
+	pad := func(s string, w int) string { return s + strings.Repeat(" ", max(0, w-lipgloss.Width(s))) }
+	line, styled := text.plain, text.styled
+	if len(cells) > 0 {
+		line, styled = pad(ansi.Truncate(line, left, "…"), left), pad(ansi.Truncate(styled, left, "…"), left)
+		for _, c := range cells {
+			line += "  " + pad(c.plain, col)
+			styled += "  " + c.styled + strings.Repeat(" ", max(0, col-lipgloss.Width(c.plain)))
+		}
+	}
+	if active {
+		return inverse.Render(line)
+	}
+	return styled
+}
+
+func (m model) markCells(mark func(target string) mergeMark) []cell {
+	_, _, dates := m.columns()
+	var out []cell
+	for _, t := range m.cfg.PRTargets {
+		mk := mark(t)
+		out = append(out, cell{mk.text(dates), mk.style().Render(mk.text(dates))})
+	}
+	return out
+}
+
 // rowLine renders a row; the active row is plain inverse text since nested colors would reset the inverse.
-// A group title is a divider rule filling width, so sections stand apart.
-func rowLine(r Row, active bool, width int) string {
+// A group title is a divider rule up to the merge columns, whose headers it carries, so sections stand apart.
+func (m model) rowLine(r Row, active bool) string {
 	if r.Ticket == nil {
 		arrow := "▾"
 		if r.Folded {
 			arrow = "▸"
 		}
-		if width == 0 {
-			width = 80
-		}
+		left, _, _ := m.columns()
 		text := fmt.Sprintf("── %s %s (%d) ", arrow, r.Group, r.Count)
-		text += strings.Repeat("─", max(0, width-lipgloss.Width(text)))
-		if active {
-			return inverse.Render(text)
+		text += strings.Repeat("─", max(0, left-lipgloss.Width(text)))
+		style := statusStyle(r.Group).Bold(true)
+		var heads []cell
+		for _, t := range m.cfg.PRTargets {
+			heads = append(heads, cell{t, style.Render(t)})
 		}
-		return statusStyle(r.Group).Bold(true).Render(text)
+		return m.lay(cell{text, style.Render(text)}, heads, active)
 	}
 
 	t, b := r.Ticket, r.Branch
+	leaving := t.Away || t.Closed
 	if b != nil {
 		var plain, styled []string
-		merged := false
 		for _, p := range b.PRs {
+			if slices.Contains(m.cfg.PRTargets, p.Target) {
+				continue // shown in its column
+			}
 			label, style := prLabel(p)
 			plain = append(plain, label)
 			styled = append(styled, style.Render(label))
-			merged = merged || p.Status == "MERGED"
 		}
-		if active {
-			line := "      " + b.Repo + " " + b.Name
-			if len(plain) > 0 {
-				line += "  " + strings.Join(plain, ", ")
-			}
-			return inverse.Render(line)
+		text := cell{"      " + b.Repo + " " + b.Name, "      " + magenta.Render(b.Repo) + " " + b.Name}
+		if len(plain) > 0 {
+			text.plain += "  " + strings.Join(plain, ", ")
+			text.styled += "  " + strings.Join(styled, ", ")
 		}
-		name := b.Name
-		if merged {
-			name = dim.Render(name)
+		if leaving {
+			text.styled = dim.Render(text.plain)
 		}
-		line := "      " + magenta.Render(b.Repo) + " " + name
-		if len(styled) > 0 {
-			line += "  " + strings.Join(styled, ", ")
-		}
-		return line
+		return m.lay(text, m.markCells(func(target string) mergeMark { return branchMark(b, target) }), active)
 	}
 
 	var notes []string
 	switch {
 	case r.Folded:
-		notes = append(notes, fmt.Sprintf("%d branches hidden", len(t.Branches)))
+		notes = append(notes, fmt.Sprintf("%d hidden", len(t.Branches)))
 	case len(t.Branches) == 0 && t.BranchError != "":
 		notes = append(notes, "branch lookup failed")
 	case len(t.Branches) == 0:
@@ -818,19 +982,24 @@ func rowLine(r Row, active bool, width int) string {
 	case t.Away:
 		notes = append(notes, "→ "+t.Assignee.Name)
 	}
-	if t.Away || t.Closed {
+	if leaving {
 		notes = append(notes, "gone on refresh")
 	}
 	note := ""
 	if len(notes) > 0 {
 		note = " — " + strings.Join(notes, " · ")
 	}
-	plain := "  " + t.Key + " [" + t.Status + "] " + t.Summary + note
-	switch {
-	case active:
-		return inverse.Render(plain)
-	case t.Away || t.Closed:
-		return dim.Render(plain)
+	if a := t.Assignee; a != nil && !t.Mine && !t.Away {
+		note += "  " + a.Name
 	}
-	return "  " + keyStyle.Render(t.Key) + " " + statusStyle(t.Status).Render("["+t.Status+"]") + " " + t.Summary + dim.Render(note)
+	text := cell{"  " + t.Key + " [" + t.Status + "] " + t.Summary + note,
+		"  " + keyStyle.Render(t.Key) + " " + statusStyle(t.Status).Render("["+t.Status+"]") + " " + t.Summary + dim.Render(note)}
+	if leaving {
+		text.styled = dim.Render(text.plain)
+	}
+	var cells []cell
+	if len(t.Branches) > 0 {
+		cells = m.markCells(func(target string) mergeMark { return ticketMark(t, target) })
+	}
+	return m.lay(text, cells, active)
 }
