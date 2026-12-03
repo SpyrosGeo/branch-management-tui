@@ -243,7 +243,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !msg.action.Safe {
 			m.busy = false
 		}
-		if m.pick != nil { // a safe action's picker opened while this action ran; keep the one the user is in
+		if m.pick != nil { // a picker is already open; keep the one the user is in
 			m.status = statusMsg{msg.action.Label + ": another picker was open; run it again", true}
 			break
 		}
@@ -475,11 +475,28 @@ func (m model) pickKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// popupKeys are the keys detailKey handles itself; every other key runs an action. withKeymap reads it too.
+var popupKeys = map[string]bool{"j": true, "down": true, "k": true, "up": true, "g": true, "G": true,
+	"c": true, "enter": true, " ": true, "esc": true, "q": true}
+
 // detailKey: popup keys win; s (show-detail's key) closes; other action keys act on the popup's ticket.
 func (m model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	d := *m.detail
 	maxScroll := max(0, len(m.detailLines(d))-m.detailHeight())
-	switch s := k.String(); s {
+	s := k.String()
+	if !popupKeys[s] {
+		if s == m.actionKey("show-detail") {
+			m.detail = nil
+			return m, nil
+		}
+		t := m.ticket(d.Key)
+		if t == nil {
+			m.status = statusMsg{d.Key + " is no longer listed", true}
+			return m, nil
+		}
+		return m.act(Row{Group: t.Status, Ticket: t}, func(a Action) bool { return a.Key == s })
+	}
+	switch s {
 	case "j", "down":
 		d.scroll++
 	case "k", "up":
@@ -491,16 +508,9 @@ func (m model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c", "enter", " ":
 		d.showComments = !d.showComments
 		maxScroll = max(0, len(m.detailLines(d))-m.detailHeight())
-	case "esc", "q", m.actionKey("show-detail"):
+	case "esc", "q":
 		m.detail = nil
 		return m, nil
-	default:
-		t := m.ticket(d.Key)
-		if t == nil {
-			m.status = statusMsg{d.Key + " is no longer listed", true}
-			return m, nil
-		}
-		return m.act(Row{Group: t.Status, Ticket: t}, func(a Action) bool { return a.Key == s && a.ID != "show-detail" })
 	}
 	d.scroll = max(0, min(d.scroll, maxScroll))
 	m.detail = &d
@@ -807,6 +817,9 @@ type mergeMark struct {
 	sym  string
 	when time.Time
 }
+
+// merged: ✓ in target's merge column; the one rule for mismatch, finished branches, the t order and @/! filters.
+func merged(b *Branch, target string) bool { return branchMark(b, target).sym == "✓" }
 
 // branchMark: an open PR wins over a merge, since it means more work is on its way to the target.
 func branchMark(b *Branch, target string) mergeMark {

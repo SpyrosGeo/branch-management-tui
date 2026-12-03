@@ -79,7 +79,7 @@ Every phase:
 ### B5. Action keys inside the detail popup
 
 - Every action key works in the popup, on the popup's ticket.
-- Popup keys win on a clash: `j`/`k`/`g`/`G` scroll, `c`/`enter`/`space` toggle comments, `esc`/`q` close, and `s` closes the popup. `withKeymap` does not need to change, because the popup checks its own keys first.
+- Popup keys win on a clash: `j`/`k`/`g`/`G` scroll, `c`/`enter`/`space` toggle comments, `esc`/`q` close, and `s` closes the popup. Because the popup checks its own keys first, `withKeymap` refuses `show-detail` on a popup key (`c`), where it could not close the popup.
 - After an action, the popup stays open. The status line shows the result, and the popup title shows the new status (A6).
 - The popup's hint line lists the action keys that are available there.
 

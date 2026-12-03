@@ -771,7 +771,7 @@ func TestWithKeymapKeepsOldCopyURLName(t *testing.T) {
 
 func TestWithKeymapRefusesPopupKeyForShowDetail(t *testing.T) {
 	_, err := withKeymap([]Action{showDetail(nil)}, map[string]string{"show-detail": "c"})
-	if err == nil || !strings.Contains(err.Error(), `show-detail: "c" folds comments in the popup, so it could not close it`) {
+	if err == nil || !strings.Contains(err.Error(), `show-detail: "c" is a popup key, so it could not close the popup`) {
 		t.Errorf("c should be refused: %v", err)
 	}
 }
@@ -779,8 +779,13 @@ func TestWithKeymapRefusesPopupKeyForShowDetail(t *testing.T) {
 func TestAppLatePickerKeepsOpenOne(t *testing.T) {
 	m, got := setupTicketActions(t, fixtureTickets())
 	m = press(m, "j", "j", "p") // safe: target picker opens
+	mm := m.(model)
+	mm.busy = true // the unsafe action whose picker arrives late
 	late := pickMsg{action: Action{Label: "transition ticket", Run: func(ActionContext) error { return nil }}, title: "Transition A-1", options: []string{"Done"}}
-	m = send(m, late)
+	m = send(mm, late)
+	if m.(model).busy {
+		t.Fatal("a dropped picker must release the busy lock")
+	}
 	if out := m.View(); !strings.Contains(out, "Target branch for") || strings.Contains(out, "Transition A-1") || !strings.Contains(out, "transition ticket: another picker was open; run it again") {
 		t.Fatalf("open picker should stay, with a warning under it:\n%s", out)
 	}

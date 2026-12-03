@@ -287,8 +287,8 @@ func withKeymap(actions []Action, keymap map[string]string) ([]Action, error) {
 		if reservedKeys[a.Key] {
 			problems = append(problems, fmt.Sprintf("%s: %q is a navigation key", a.ID, a.Key))
 		}
-		if a.ID == "show-detail" && a.Key == "c" {
-			problems = append(problems, fmt.Sprintf("%s: %q folds comments in the popup, so it could not close it", a.ID, a.Key))
+		if a.ID == "show-detail" && popupKeys[a.Key] && !reservedKeys[a.Key] {
+			problems = append(problems, fmt.Sprintf("%s: %q is a popup key, so it could not close the popup", a.ID, a.Key))
 		}
 		if other, ok := byKey[a.Key]; ok {
 			problems = append(problems, fmt.Sprintf("%s and %s are both bound to %q", other, a.ID, a.Key))
@@ -338,7 +338,7 @@ func transitionTicket(baseURL string, statusTargets map[string]string, list func
 			}
 			ready := func(tr Transition) bool {
 				target, ok := statusTargets[tr.To]
-				return ok && len(c.Ticket.Branches) > 0 && !slices.ContainsFunc(c.Ticket.Branches, func(b Branch) bool { return branchMark(&b, target).sym != "✓" })
+				return ok && len(c.Ticket.Branches) > 0 && !slices.ContainsFunc(c.Ticket.Branches, func(b Branch) bool { return !merged(&b, target) })
 			}
 			sort.SliceStable(ts, func(a, b int) bool { return ready(ts[a]) && !ready(ts[b]) })
 			c.Pick("Transition "+key+" ["+c.Ticket.Status+"]", transitionLabels(ts), false, func(c ActionContext) error {

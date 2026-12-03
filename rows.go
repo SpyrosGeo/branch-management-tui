@@ -36,7 +36,7 @@ func statusRank(status, category string, order []string) int {
 // finished: merged into every PR target, with no PR open into one.
 func finished(b *Branch, targets []string) bool {
 	for _, t := range targets {
-		if branchMark(b, t).sym != "✓" {
+		if !merged(b, t) {
 			return false
 		}
 	}
@@ -50,7 +50,7 @@ func mismatch(t *Ticket, cfg Config) (string, bool) {
 		return "", false
 	}
 	for i := range t.Branches {
-		if branchMark(&t.Branches[i], target).sym != "✓" {
+		if !merged(&t.Branches[i], target) {
 			return target, true
 		}
 	}
@@ -58,7 +58,7 @@ func mismatch(t *Ticket, cfg Config) (string, bool) {
 }
 
 // filterTerms splits merge terms off the filter: @x keeps branches merged into x, !x those not merged into x,
-// merged meaning ✓ in x's merge column (an open PR into x means not merged).
+// as merged() decides.
 // The rest is plain text, matched as one phrase.
 func filterTerms(filter string) (string, []func(*Branch) bool) {
 	var text []string
@@ -70,7 +70,7 @@ func filterTerms(filter string) (string, []func(*Branch) bool) {
 		}
 		want, target := w[0] == '@', w[1:]
 		terms = append(terms, func(b *Branch) bool {
-			return (branchMark(b, target).sym == "✓") == want
+			return merged(b, target) == want
 		})
 	}
 	if len(terms) == 0 {
