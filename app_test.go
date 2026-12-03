@@ -763,6 +763,30 @@ func TestWithKeymapKeepsOldCopyURLName(t *testing.T) {
 	if err != nil || as[0].Key != "c" {
 		t.Errorf("copy-url should rebind copy-ticket: %v %v", as, err)
 	}
+	_, err = withKeymap([]Action{copyTicket("", nil)}, map[string]string{"copy-url": "c", "copy-ticket": "x"})
+	if err == nil || !strings.Contains(err.Error(), `"copy-url" is the old name of "copy-ticket"; keep one`) {
+		t.Errorf("both names should be refused: %v", err)
+	}
+}
+
+func TestWithKeymapRefusesPopupKeyForShowDetail(t *testing.T) {
+	_, err := withKeymap([]Action{showDetail(nil)}, map[string]string{"show-detail": "c"})
+	if err == nil || !strings.Contains(err.Error(), `show-detail: "c" folds comments in the popup, so it could not close it`) {
+		t.Errorf("c should be refused: %v", err)
+	}
+}
+
+func TestAppLatePickerKeepsOpenOne(t *testing.T) {
+	m, got := setupTicketActions(t, fixtureTickets())
+	m = press(m, "j", "j", "p") // safe: target picker opens
+	late := pickMsg{action: Action{Label: "transition ticket", Run: func(ActionContext) error { return nil }}, title: "Transition A-1", options: []string{"Done"}}
+	m = send(m, late)
+	if out := m.View(); !strings.Contains(out, "Target branch for") || strings.Contains(out, "Transition A-1") || !strings.Contains(out, "transition ticket: another picker was open; run it again") {
+		t.Fatalf("open picker should stay, with a warning under it:\n%s", out)
+	}
+	if press(m, "enter"); !strings.Contains(strings.Join(*got, "|"), "dest=master") {
+		t.Errorf("got %v", *got)
+	}
 }
 
 func TestAppCollapsesTicketBranches(t *testing.T) {

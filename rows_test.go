@@ -93,7 +93,7 @@ func TestBuildRowsFinishedBranchesLast(t *testing.T) {
 
 func TestBuildRowsMergeFilterTerms(t *testing.T) {
 	ts := fixtureTickets()
-	ts[0].Branches[0].PRs = []PR{{Status: "MERGED", Target: "qa"}}
+	ts[0].Branches[0].PRs = []PR{{Status: "MERGED", Target: "qa"}, {Status: "OPEN", Target: "uat"}, {Status: "MERGED", Target: "uat"}}
 	for filter, want := range map[string][]string{
 		"@qa":         {"#In Progress(1)", "A-1", "feature/A-1-login"},
 		"!qa":         {"#In Progress(1)", "A-1", "A-1-api"},
@@ -102,6 +102,8 @@ func TestBuildRowsMergeFilterTerms(t *testing.T) {
 		"api !qa":     {"#In Progress(1)", "A-1", "A-1-api"},
 		"@qa api":     nil,
 		"@qa !qa":     nil,
+		"@uat":        nil, // merged into uat, but a newer PR into uat is open: not merged, as in the uat column
+		"!uat":        {"#In Progress(1)", "A-1", "feature/A-1-login", "A-1-api"},
 		"!":           nil, // a bare ! is text, and nothing contains it
 		"login page":  {"#In Progress(1)", "A-1", "feature/A-1-login", "A-1-api"},
 	} {

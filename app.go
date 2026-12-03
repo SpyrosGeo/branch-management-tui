@@ -243,6 +243,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !msg.action.Safe {
 			m.busy = false
 		}
+		if m.pick != nil { // a safe action's picker opened while this action ran; keep the one the user is in
+			m.status = statusMsg{msg.action.Label + ": another picker was open; run it again", true}
+			break
+		}
 		m.pick = &picker{pickMsg: msg}
 	case tea.KeyMsg:
 		return m.key(msg)
@@ -685,8 +689,8 @@ func (m model) View() string {
 		if len(opts) == 0 {
 			lines = append(lines, dim.Render("  no match"))
 		}
-		// Window of options around the cursor; 5 lines go to the border, title, search and hint.
-		h := max(1, m.height-5)
+		// Window of options around the cursor; 6 lines go to the border, title, search, hint and status line.
+		h := max(1, m.height-6)
 		start := max(0, min(p.cursor-h/2, len(opts)-h))
 		for i := start; i < min(start+h, len(opts)); i++ {
 			o := opts[i].label
@@ -697,7 +701,7 @@ func (m model) View() string {
 			}
 		}
 		lines = append(lines, dim.Render("type to filter · ↑/↓ move · enter choose · esc cancel"))
-		return box.Render(strings.Join(lines, "\n"))
+		return box.Render(strings.Join(lines, "\n")) + "\n" + m.statusLine()
 	}
 
 	if m.detail != nil {

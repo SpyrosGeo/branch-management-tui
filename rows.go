@@ -57,7 +57,8 @@ func mismatch(t *Ticket, cfg Config) (string, bool) {
 	return "", false
 }
 
-// filterTerms splits merge terms off the filter: @x keeps branches merged into x, !x those not merged into x.
+// filterTerms splits merge terms off the filter: @x keeps branches merged into x, !x those not merged into x,
+// merged meaning ✓ in x's merge column (an open PR into x means not merged).
 // The rest is plain text, matched as one phrase.
 func filterTerms(filter string) (string, []func(*Branch) bool) {
 	var text []string
@@ -69,7 +70,7 @@ func filterTerms(filter string) (string, []func(*Branch) bool) {
 		}
 		want, target := w[0] == '@', w[1:]
 		terms = append(terms, func(b *Branch) bool {
-			return slices.ContainsFunc(b.PRs, func(p PR) bool { return p.Status == "MERGED" && p.Target == target }) == want
+			return (branchMark(b, target).sym == "✓") == want
 		})
 	}
 	if len(terms) == 0 {

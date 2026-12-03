@@ -252,9 +252,13 @@ var renamedActions = map[string]string{"copy-url": "copy-ticket"}
 
 // withKeymap applies the configured bindings and rejects unknown action IDs, reserved keys and duplicates.
 func withKeymap(actions []Action, keymap map[string]string) ([]Action, error) {
+	var problems []string
 	renamed := map[string]string{}
 	for id, k := range keymap {
 		if n, ok := renamedActions[id]; ok {
+			if _, both := keymap[n]; both {
+				problems = append(problems, fmt.Sprintf("%q is the old name of %q; keep one", id, n))
+			}
 			id = n
 		}
 		renamed[id] = k
@@ -269,7 +273,6 @@ func withKeymap(actions []Action, keymap map[string]string) ([]Action, error) {
 		known = append(known, id)
 	}
 	sort.Strings(known)
-	var problems []string
 	for id := range keymap {
 		if !ids[id] {
 			problems = append(problems, fmt.Sprintf("unknown action %q (known: %s)", id, strings.Join(known, ", ")))
@@ -283,6 +286,9 @@ func withKeymap(actions []Action, keymap map[string]string) ([]Action, error) {
 		}
 		if reservedKeys[a.Key] {
 			problems = append(problems, fmt.Sprintf("%s: %q is a navigation key", a.ID, a.Key))
+		}
+		if a.ID == "show-detail" && a.Key == "c" {
+			problems = append(problems, fmt.Sprintf("%s: %q folds comments in the popup, so it could not close it", a.ID, a.Key))
 		}
 		if other, ok := byKey[a.Key]; ok {
 			problems = append(problems, fmt.Sprintf("%s and %s are both bound to %q", other, a.ID, a.Key))
