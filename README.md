@@ -21,12 +21,12 @@ Non-secret settings live in `~/.config/branch-tui/config.json` (all optional exc
 {
   "baseUrl": "https://your-site.atlassian.net",
   "jql": "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
-  "keymap": { "copy-branch": "y", "copy-url": "Y", "show-detail": "s", "open-ticket": "o", "open-bitbucket": "b", "transition": "t", "assign": "a", "open-pr": "p" },
+  "keymap": { "copy-branch": "y", "copy-ticket": "Y", "show-detail": "s", "open-ticket": "o", "open-bitbucket": "b", "transition": "t", "assign": "a", "open-pr": "p" },
   "prTargets": ["master", "uat", "qa"]
 }
 ```
 
-`keymap` rebinds actions only; navigation keys are fixed. The app refuses to start on an unknown action ID, an action bound to a navigation key, or two actions on the same key. `prTargets` replaces the default target branches (`master`, `uat`, `qa`).
+`keymap` rebinds actions only; navigation keys are fixed. The old ID `copy-url` still works for `copy-ticket`. The app refuses to start on an unknown action ID, an action bound to a navigation key, or two actions on the same key. `prTargets` replaces the default target branches (`master`, `uat`, `qa`).
 
 ## Tests
 
@@ -36,7 +36,7 @@ go test ./...
 
 ## Keys
 
-`j/k` or arrows move, `g/G` top/bottom, `enter`/`space` fold or unfold a group (on a ticket with several branches: hide or show its branches), `h/l` fold/unfold the current group, `/` filter (Esc clears), `r` refresh, `y` copy branch (asks which one on a ticket with several), `Y` copy ticket URL, `s` show description and comments in a popup (`j/k` scroll, `c` fold/unfold comments, `esc` close), `o` open ticket in browser, `b` open the branch's PR (open, else the latest merge) or branch page in Bitbucket, `t` transition the ticket (transitions that need extra fields open the ticket in the browser instead), `a` assign to me, unassign or pick an assignable user, `p` open a PR from the branch into a target branch (`Other…` lets you type one; an existing open PR into that target opens instead), `?` help, `q` quit.
+`j/k` or arrows move, `g/G` top/bottom, `space` folds or unfolds a group (on a ticket with several branches: hides or shows its branches), `h/l` (or `←/→`) move up and down the tree: `h` goes from a branch to its ticket, hides the ticket's branches, goes to the group title, then folds the group; `l` does the reverse. `/` filter (Esc clears), `r` refresh, `y` copy branch (asks which one on a ticket with several), `Y` copy the ticket key, URL, or key and summary, `enter` or `s` show description and comments in a popup (`j/k` scroll, `c`/`enter`/`space` fold/unfold comments, `s`/`esc` close; action keys act on the popup's ticket), `o` open ticket in browser, `b` view the branch's PR (open, else the latest merge) or branch page in Bitbucket, `t` transition the ticket (transitions that need extra fields open the ticket in the browser instead), `a` assign to me, unassign or pick an assignable user, `p` open a PR from the branch into a target branch (`Other…` lets you type one; an existing open PR into that target opens instead), `?` help, `q` quit.
 
 ## Adding a feature
 

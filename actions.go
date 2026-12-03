@@ -107,7 +107,7 @@ func openBitbucket(open func(string) error) Action {
 	return Action{
 		ID:     "open-bitbucket",
 		Key:    "b",
-		Label:  "open in Bitbucket",
+		Label:  "view in Bitbucket",
 		Short:  "bitbucket",
 		On:     OnBranch,
 		Safe:   true,
@@ -127,19 +127,22 @@ func openBitbucket(open func(string) error) Action {
 	}
 }
 
-func copyURL(baseURL string, copy func(string) error) Action {
-	return copyText("copy-url", "Y", "copy ticket URL", func(t *Ticket) string { return baseURL + "/browse/" + t.Key }, copy)
-}
-
-func copyText(id, key, label string, text func(*Ticket) string, copy func(string) error) Action {
+// copyTicket copies the ticket's key, URL, or key and summary (for commit messages).
+func copyTicket(baseURL string, copy func(string) error) Action {
+	texts := func(t *Ticket) []string {
+		return []string{t.Key, baseURL + "/browse/" + t.Key, t.Key + " " + t.Summary}
+	}
 	return Action{
-		ID:    id,
-		Key:   key,
-		Label: label,
+		ID:    "copy-ticket",
+		Key:   "Y",
+		Label: "copy ticket key, URL or key and summary",
 		Short: "copy",
 		Safe:  true,
+		Choose: func(t *Ticket, _ *Branch) (string, []string, error) {
+			return "Copy " + t.Key, texts(t), nil
+		},
 		Run: func(c ActionContext) error {
-			s := text(c.Ticket)
+			s := texts(c.Ticket)[c.Choice]
 			if err := copy(s); err != nil {
 				return err
 			}
@@ -243,8 +246,19 @@ var reservedKeys = map[string]bool{
 	"left": true, "right": true, "ctrl+c": true,
 }
 
+// renamedActions maps old action IDs to current ones, so existing keymaps keep working.
+var renamedActions = map[string]string{"copy-url": "copy-ticket"}
+
 // withKeymap applies the configured bindings and rejects unknown action IDs, reserved keys and duplicates.
 func withKeymap(actions []Action, keymap map[string]string) ([]Action, error) {
+	renamed := map[string]string{}
+	for id, k := range keymap {
+		if n, ok := renamedActions[id]; ok {
+			id = n
+		}
+		renamed[id] = k
+	}
+	keymap = renamed
 	ids := map[string]bool{}
 	for _, a := range actions {
 		ids[a.ID] = true
@@ -405,7 +419,7 @@ func openPR(targets []string, open func(string) error) Action {
 	return Action{
 		ID:     "open-pr",
 		Key:    "p",
-		Label:  "open PR to a target branch",
+		Label:  "new PR → target",
 		Short:  "new PR",
 		On:     OnBranch,
 		Safe:   true,

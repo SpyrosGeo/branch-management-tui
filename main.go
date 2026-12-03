@@ -20,7 +20,7 @@ func main() {
 	}
 	actions, err := withKeymap([]Action{
 		copyBranch(writeClipboard),
-		copyURL(cfg.BaseURL, writeClipboard),
+		copyTicket(cfg.BaseURL, writeClipboard),
 		showDetail(jira.IssueDetail),
 		openTicket(cfg.BaseURL, openBrowser),
 		openBitbucket(openBrowser),

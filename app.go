@@ -13,8 +13,9 @@ import (
 var navHelp = [][2]string{
 	{"j/k ↑/↓", "move"},
 	{"g/G", "top/bottom"},
-	{"enter/space", "fold/unfold group or ticket's branches"},
-	{"h/l ←/→", "fold/unfold current group"},
+	{"enter", "show description and comments"},
+	{"space", "fold/unfold group or ticket's branches"},
+	{"h/l ←/→", "go up/down the tree, folding/unfolding on the way"},
 	{"/", "filter (Esc clears)"},
 	{"r", "refresh"},
 	{"?", "help"},
@@ -256,7 +257,7 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.pickKey(k)
 	}
 	if m.detail != nil {
-		return m.detailKey(k), nil
+		return m.detailKey(k)
 	}
 	if m.filtering {
 		switch k.Type {
@@ -302,31 +303,68 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.status = statusMsg{}
 			return m, m.fetch()
 		}
-	case "enter", " ":
+	case " ":
 		switch {
 		case row.Group != "" && row.Ticket == nil:
 			m = m.setFold(row.Group, !m.folded[row.Group])
-		case row.Ticket != nil && row.Branch == nil && len(row.Ticket.Branches) > 1:
+		case collapsible(row):
 			m.collapsed[row.Ticket.Key] = !m.collapsed[row.Ticket.Key]
 		}
 	case "h", "left":
-		if row.Group != "" {
+		switch {
+		case row.Branch != nil:
+			for i := sel; i >= 0; i-- {
+				if rows[i].Branch == nil {
+					m = m.moveTo(rows, i)
+					break
+				}
+			}
+		case collapsible(row) && !row.Folded && m.filter == "":
+			m.collapsed[row.Ticket.Key] = true
+		case row.Ticket != nil:
+			for i := sel; i >= 0; i-- {
+				if rows[i].Ticket == nil {
+					m = m.moveTo(rows, i)
+					break
+				}
+			}
+		case row.Group != "":
 			m = m.setFold(row.Group, true)
 		}
 	case "l", "right":
-		if row.Group != "" {
+		hasChild := sel+1 < len(rows) && rows[sel+1].Ticket != nil && (row.Ticket == nil || rows[sel+1].Ticket == row.Ticket && rows[sel+1].Branch != nil)
+		switch {
+		case row.Branch != nil:
+		case row.Folded && row.Ticket == nil:
 			m = m.setFold(row.Group, false)
+		case row.Folded:
+			m.collapsed[row.Ticket.Key] = false
+		case hasChild:
+			m = m.moveTo(rows, sel+1)
 		}
+	case "enter":
+		return m.act(row, func(a Action) bool { return a.ID == "show-detail" })
 	default:
-		for _, a := range m.actions {
-			switch {
-			case a.Key != s:
-			case row.Ticket == nil:
-				m.status = statusMsg{"select a ticket first", true}
-				return m, nil
-			default:
-				return m.start(a, row)
-			}
+		return m.act(row, func(a Action) bool { return a.Key == s })
+	}
+	return m, nil
+}
+
+// collapsible: a ticket row whose branches can be hidden; one branch is never hidden.
+func collapsible(r Row) bool {
+	return r.Ticket != nil && r.Branch == nil && len(r.Ticket.Branches) > 1
+}
+
+// act starts the first action that is, or says why it cannot run on row.
+func (m model) act(row Row, is func(Action) bool) (tea.Model, tea.Cmd) {
+	for _, a := range m.actions {
+		switch {
+		case !is(a):
+		case row.Ticket == nil:
+			m.status = statusMsg{"select a ticket first", true}
+			return m, nil
+		default:
+			return m.start(a, row)
 		}
 	}
 	return m, nil
@@ -418,10 +456,11 @@ func (m model) pickKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) detailKey(k tea.KeyMsg) model {
+// detailKey: popup keys win; s (show-detail's key) closes; other action keys act on the popup's ticket.
+func (m model) detailKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	d := *m.detail
 	maxScroll := max(0, len(m.detailLines(d))-m.detailHeight())
-	switch k.String() {
+	switch s := k.String(); s {
 	case "j", "down":
 		d.scroll++
 	case "k", "up":
@@ -433,13 +472,40 @@ func (m model) detailKey(k tea.KeyMsg) model {
 	case "c", "enter", " ":
 		d.showComments = !d.showComments
 		maxScroll = max(0, len(m.detailLines(d))-m.detailHeight())
-	case "esc", "q":
+	case "esc", "q", m.actionKey("show-detail"):
 		m.detail = nil
-		return m
+		return m, nil
+	default:
+		t := m.ticket(d.Key)
+		if t == nil {
+			m.status = statusMsg{d.Key + " is no longer listed", true}
+			return m, nil
+		}
+		return m.act(Row{Group: t.Status, Ticket: t}, func(a Action) bool { return a.Key == s && a.ID != "show-detail" })
 	}
 	d.scroll = max(0, min(d.scroll, maxScroll))
 	m.detail = &d
-	return m
+	return m, nil
+}
+
+// actionKey is the key bound to action id, or "" when there is no such action.
+func (m model) actionKey(id string) string {
+	for _, a := range m.actions {
+		if a.ID == id {
+			return a.Key
+		}
+	}
+	return ""
+}
+
+// ticket finds a listed ticket by key.
+func (m model) ticket(key string) *Ticket {
+	for i := range m.tickets {
+		if m.tickets[i].Key == key {
+			return &m.tickets[i]
+		}
+	}
+	return nil
 }
 
 // detailWidth is the text width inside the popup's border and padding.
@@ -451,8 +517,8 @@ func (m model) detailWidth() int {
 	return max(20, min(w-4, 100))
 }
 
-// detailHeight is the number of scrolling lines; 4 go to the border, title and hint.
-func (m model) detailHeight() int { return max(1, m.height-4) }
+// detailHeight is the number of scrolling lines; 5 go to the border, title, hint and status line.
+func (m model) detailHeight() int { return max(1, m.height-5) }
 
 func (m model) detailLines(d detailView) []string {
 	wrap := lipgloss.NewStyle().Width(m.detailWidth())
@@ -485,15 +551,28 @@ func (m model) detailViewString() string {
 	// Re-clamp: a resize since the last key press changes how many lines the text wraps to.
 	start := max(0, min(d.scroll, len(lines)-h))
 	end := min(start+h, len(lines))
-	title := lipgloss.NewStyle().Bold(true).Width(m.detailWidth()).MaxHeight(1).Render(keyStyle.Render(d.Key) + " " + d.Summary)
+	head := keyStyle.Render(d.Key)
+	if t := m.ticket(d.Key); t != nil {
+		head += " " + statusStyle(t.Status).Render("["+t.Status+"]")
+	}
+	title := lipgloss.NewStyle().Bold(true).Width(m.detailWidth()).MaxHeight(1).Render(head + " " + d.Summary)
 	hint := "j/k scroll · c comments · esc close"
+	var keys []string
+	for _, a := range m.actions {
+		if a.ID != "show-detail" {
+			keys = append(keys, a.Key)
+		}
+	}
+	if len(keys) > 0 {
+		hint += " · " + strings.Join(keys, " ")
+	}
 	if len(lines) > h {
 		hint = fmt.Sprintf("%d-%d/%d · ", start+1, end, len(lines)) + hint
 	}
 	body := append([]string{title}, lines[start:end]...)
 	body = append(body, dim.Render(hint))
 	popup := box.Render(strings.Join(body, "\n"))
-	return lipgloss.Place(max(m.width, lipgloss.Width(popup)), m.height, lipgloss.Center, lipgloss.Center, popup)
+	return lipgloss.Place(max(m.width, lipgloss.Width(popup)), m.height-1, lipgloss.Center, lipgloss.Center, popup) + "\n" + m.statusLine()
 }
 
 func failed(a Action, err error) doneMsg {
@@ -572,9 +651,6 @@ func (m model) View() string {
 		lines = append(lines, dim.Render("any key to close"))
 		return box.Render(strings.Join(lines, "\n"))
 	}
-	if m.detail != nil {
-		return m.detailViewString()
-	}
 	if p := m.pick; p != nil {
 		lines := []string{lipgloss.NewStyle().Bold(true).Render(p.title)}
 		if p.typing {
@@ -595,6 +671,10 @@ func (m model) View() string {
 		}
 		lines = append(lines, dim.Render("j/k move · enter choose · esc/q cancel"))
 		return box.Render(strings.Join(lines, "\n"))
+	}
+
+	if m.detail != nil {
+		return m.detailViewString()
 	}
 
 	rows := m.rows()
@@ -627,19 +707,6 @@ func (m model) View() string {
 		}
 		filterLine = green.Render("/" + m.filter + cur)
 	}
-	statusStyle, statusText := green, m.status.text
-	if m.status.err {
-		statusStyle = red
-	}
-	if m.busy && statusText == "" {
-		statusStyle, statusText = yellow, "working…"
-	}
-	if m.loading && len(m.tickets) > 0 {
-		statusText = "refreshing…"
-	}
-	if statusText == "" {
-		statusText = " "
-	}
 	// Action keys only, so "? help" fits at 80 columns; help lists the labels.
 	var keys []string
 	for _, a := range m.actions {
@@ -649,10 +716,28 @@ func (m model) View() string {
 	if len(keys) > 0 {
 		footer = append(footer, strings.Join(keys, " "))
 	}
-	footer = append(footer, "enter fold", "/ filter", "r refresh", "? help", "q quit")
+	footer = append(footer, "space fold", "/ filter", "r refresh", "? help", "q quit")
 
-	lines = append(lines, filterLine, trunc.Render(statusStyle.Render(statusText)), trunc.Render(dim.Render(strings.Join(footer, " · "))))
+	lines = append(lines, filterLine, m.statusLine(), trunc.Render(dim.Render(strings.Join(footer, " · "))))
 	return strings.Join(lines, "\n")
+}
+
+// statusLine is the last action's result, a running action or refresh, or a blank line.
+func (m model) statusLine() string {
+	style, text := green, m.status.text
+	if m.status.err {
+		style = red
+	}
+	if m.busy && text == "" {
+		style, text = yellow, "working…"
+	}
+	if m.loading && len(m.tickets) > 0 {
+		text = "refreshing…"
+	}
+	if text == "" {
+		text = " "
+	}
+	return lipgloss.NewStyle().MaxWidth(m.width).Render(style.Render(text))
 }
 
 func prLabel(p PR) (string, lipgloss.Style) {

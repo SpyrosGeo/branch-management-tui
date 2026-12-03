@@ -25,7 +25,8 @@ func send(m tea.Model, msg tea.Msg) tea.Model {
 }
 
 func press(m tea.Model, keys ...string) tea.Model {
-	special := map[string]tea.KeyType{"esc": tea.KeyEsc, "enter": tea.KeyEnter, "space": tea.KeySpace, "left": tea.KeyLeft}
+	special := map[string]tea.KeyType{"esc": tea.KeyEsc, "enter": tea.KeyEnter, "space": tea.KeySpace, "left": tea.KeyLeft,
+		"up": tea.KeyUp, "down": tea.KeyDown, "backspace": tea.KeyBackspace}
 	for _, k := range keys {
 		if t, ok := special[k]; ok {
 			m = send(m, tea.KeyMsg{Type: t})
@@ -106,14 +107,14 @@ func TestAppCursorFollowsRow(t *testing.T) {
 	}
 	copied := &[]string{}
 	rec := func(s string) error { *copied = append(*copied, s); return nil }
-	m := newModel(load, []Action{copyURL("https://x", rec), copyBranch(rec)})
+	m := newModel(load, []Action{copyTicket("https://x", rec), copyBranch(rec)})
 	var tm tea.Model = send(m, m.Init()())
 
-	press(tm, "G", "r", "Y")
+	press(tm, "G", "r", "Y", "down", "enter")
 	// filter hides the rows above the cursor
 	press(tm, "j", "j", "j", "/", "a", "p", "i", "enter", "y")
 	// filter hides the selected branch: the cursor falls back to its ticket
-	press(tm, "j", "j", "j", "/", "f", "e", "a", "t", "enter", "Y")
+	press(tm, "j", "j", "j", "/", "f", "e", "a", "t", "enter", "Y", "down", "enter")
 	if strings.Join(*copied, "|") != "https://x/browse/B-2|A-1-api|https://x/browse/A-1" {
 		t.Errorf("copied %v", *copied)
 	}
@@ -141,28 +142,41 @@ func TestAppShowsLoadError(t *testing.T) {
 
 func TestAppFoldsGroups(t *testing.T) {
 	m, _ := setup(t)
-	m = press(m, "enter")
+	m = press(m, "space")
 	if out := m.View(); strings.Contains(out, "A-1") || !strings.Contains(out, "▸ In Progress (1)") {
-		t.Errorf("enter on title should fold:\n%s", out)
+		t.Errorf("space on title should fold:\n%s", out)
 	}
 	m = press(m, "space")
 	if !strings.Contains(m.View(), "feature/A-1-login") {
 		t.Errorf("space should unfold:\n%s", m.View())
 	}
-	// h on a branch row folds its group and puts the cursor on the title; y there does nothing.
-	m = press(m, "j", "j", "h", "y")
-	if out := m.View(); strings.Contains(out, "A-1") || strings.Contains(out, "nothing to copy") {
-		t.Errorf("h should fold, y on title no-op:\n%s", out)
+}
+
+func TestAppTreeKeys(t *testing.T) {
+	m, copied := setup(t)
+	// branch row: h goes to the ticket, then hides its branches, then goes to the title, then folds the group
+	m = press(m, "j", "j", "j", "h", "h")
+	if out := m.View(); !strings.Contains(out, "2 branches hidden") {
+		t.Fatalf("second h should hide the ticket's branches:\n%s", out)
 	}
-	m = press(m, "l")
-	if !strings.Contains(m.View(), "A-1-api") {
-		t.Errorf("l should unfold:\n%s", m.View())
+	m = press(m, "h", "h")
+	if out := m.View(); strings.Contains(out, "A-1") || !strings.Contains(out, "▸ In Progress (1)") {
+		t.Fatalf("h on the title should fold:\n%s", out)
+	}
+	// l mirrors it: unfold, step to the ticket, show branches, step to the first branch
+	m = press(m, "l", "l", "l")
+	if out := m.View(); !strings.Contains(out, "A-1-api") {
+		t.Fatalf("l on a ticket should show branches:\n%s", out)
+	}
+	press(m, "l", "y")
+	if strings.Join(*copied, "|") != "feature/A-1-login" {
+		t.Errorf("cursor should end on the first branch: %v", *copied)
 	}
 }
 
 func TestAppFoldSurvivesRefreshAndFilter(t *testing.T) {
 	m, _ := setup(t)
-	m = press(m, "enter", "r")
+	m = press(m, "space", "r")
 	if strings.Contains(m.View(), "A-1") {
 		t.Errorf("fold lost on refresh:\n%s", m.View())
 	}
@@ -194,7 +208,7 @@ func setupActions(t *testing.T, ts []Ticket) (tea.Model, *[]string) {
 	rec := func(s string) error { *got = append(*got, s); return nil }
 	actions := []Action{
 		openBitbucket(rec),
-		copyURL("https://x.atlassian.net", rec),
+		copyTicket("https://x.atlassian.net", rec),
 		copyBranch(rec),
 	}
 	m := newModel(func() ([]Ticket, error) { return ts, nil }, actions)
@@ -268,15 +282,21 @@ func TestAppOpenBranchRowSkipsPicker(t *testing.T) {
 func TestAppOpenNoBranch(t *testing.T) {
 	m, _ := setupActions(t, fixtureTickets())
 	m = press(m, "G", "b")
-	if !strings.Contains(m.View(), "open in Bitbucket failed: B-2 has no branch") {
+	if !strings.Contains(m.View(), "view in Bitbucket failed: B-2 has no branch") {
 		t.Errorf("status missing:\n%s", m.View())
 	}
 }
 
-func TestAppCopiesTicketURL(t *testing.T) {
+func TestAppCopyTicketMenu(t *testing.T) {
 	m, copied := setupActions(t, fixtureTickets())
-	press(m, "j", "Y")
-	if strings.Join(*copied, "|") != "https://x.atlassian.net/browse/A-1" {
+	m = press(m, "j", "j", "Y")
+	if out := m.View(); !strings.Contains(out, "Copy A-1") || !strings.Contains(out, "> A-1") || !strings.Contains(out, "A-1 Login page") {
+		t.Fatalf("copy menu missing:\n%s", out)
+	}
+	press(m, "enter")
+	press(m, "down", "enter")
+	press(m, "down", "down", "enter")
+	if strings.Join(*copied, "|") != "A-1|https://x.atlassian.net/browse/A-1|A-1 Login page" {
 		t.Errorf("copied %v", *copied)
 	}
 }
@@ -295,7 +315,7 @@ func TestAppSafeActionRunsWhileBusy(t *testing.T) {
 	copied := &[]string{}
 	rec := func(s string) error { *copied = append(*copied, s); return nil }
 	d := Detail{Key: "A-1", Description: "the description"}
-	var m tea.Model = newModel(func() ([]Ticket, error) { return fixtureTickets(), nil }, []Action{showDetail(func(string) (Detail, error) { return d, nil }), copyURL("https://x.atlassian.net", rec)})
+	var m tea.Model = newModel(func() ([]Ticket, error) { return fixtureTickets(), nil }, []Action{showDetail(func(string) (Detail, error) { return d, nil }), copyTicket("https://x.atlassian.net", rec)})
 	m = press(send(m, m.Init()()), "j")
 	// Update without running the command, so the detail fetch is still in flight.
 	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
@@ -306,7 +326,7 @@ func TestAppSafeActionRunsWhileBusy(t *testing.T) {
 	if !strings.Contains(m.View(), "busy: wait for the current action") {
 		t.Errorf("second unsafe action not refused:\n%s", m.View())
 	}
-	m = press(m, "Y")
+	m = press(m, "Y", "down", "enter")
 	if strings.Join(*copied, "|") != "https://x.atlassian.net/browse/A-1" || !m.(model).busy {
 		t.Errorf("safe action should run and keep the lock: %v busy=%v", *copied, m.(model).busy)
 	}
@@ -367,17 +387,40 @@ func TestAppDetailPopupFoldsComments(t *testing.T) {
 	var asked string
 	fetch := func(key string) (Detail, error) { asked = key; return d, nil }
 	m := newModel(func() ([]Ticket, error) { return fixtureTickets(), nil }, []Action{showDetail(fetch)})
-	m2 := press(send(m, m.Init()()), "j", "s")
+	m2 := press(send(m, m.Init()()), "j", "enter")
 	out := m2.View()
 	if asked != "A-1" || !strings.Contains(out, "the description") || !strings.Contains(out, "▸ Comments (1)") || strings.Contains(out, "looks good") {
 		t.Fatalf("asked %q, popup:\n%s", asked, out)
 	}
-	out = press(m2, "c").View()
+	if out := press(m2, "j", "s").View(); strings.Contains(out, "the description") {
+		t.Errorf("s should close the popup:\n%s", out)
+	}
+	out = press(m2, "enter").View()
 	if !strings.Contains(out, "▾ Comments (1)") || !strings.Contains(out, "Bob 2026-11-20 10:05") || !strings.Contains(out, "looks good") {
 		t.Errorf("comments not shown:\n%s", out)
 	}
 	if out := press(m2, "esc").View(); strings.Contains(out, "the description") {
 		t.Errorf("popup not closed:\n%s", out)
+	}
+}
+
+func TestAppDetailPopupRunsActions(t *testing.T) {
+	m, got := setupTicketActions(t, fixtureTickets())
+	mm := m.(model)
+	mm.actions = append(mm.actions, showDetail(func(string) (Detail, error) {
+		return Detail{Key: "A-1", Summary: "Login page", Description: "the description"}, nil
+	}))
+	m = press(mm, "j", "enter")
+	if out := m.View(); !strings.Contains(out, "A-1 [In Progress] Login page") || !strings.Contains(out, "t a p") {
+		t.Fatalf("popup title or action keys missing:\n%s", out)
+	}
+	m = press(m, "t")
+	if !strings.Contains(m.View(), "Transition A-1") {
+		t.Fatalf("t in the popup should open the picker:\n%s", m.View())
+	}
+	out := press(m, "enter").View()
+	if strings.Join(*got, "|") != "transition A-1 11" || !strings.Contains(out, "the description") || !strings.Contains(out, "A-1 [In Review] Login page") {
+		t.Errorf("popup should stay open with the new status: %v\n%s", *got, out)
 	}
 }
 
@@ -546,12 +589,12 @@ func TestAppOpenPRPrefersOpenPR(t *testing.T) {
 }
 
 func TestWithKeymapRejectsBadBindings(t *testing.T) {
-	as := []Action{copyBranch(nil), copyURL("", nil)}
+	as := []Action{copyBranch(nil), copyTicket("", nil)}
 	for keymap, want := range map[string]string{
-		`{"copy-brnach":"c"}`:                 `unknown action "copy-brnach" (known: copy-branch, copy-url)`,
+		`{"copy-brnach":"c"}`:                 `unknown action "copy-brnach" (known: copy-branch, copy-ticket)`,
 		`{"copy-branch":"j"}`:                 `copy-branch: "j" is a navigation key`,
-		`{"copy-branch":"Y"}`:                 `copy-branch and copy-url are both bound to "Y"`,
-		`{"copy-branch":"",  "copy-url":"y"}`: `copy-branch and copy-url are both bound to "y"`,
+		`{"copy-branch":"Y"}`:                 `copy-branch and copy-ticket are both bound to "Y"`,
+		`{"copy-branch":"",  "copy-url":"y"}`: `copy-branch and copy-ticket are both bound to "y"`,
 	} {
 		var km map[string]string
 		json.Unmarshal([]byte(keymap), &km)
@@ -561,11 +604,18 @@ func TestWithKeymapRejectsBadBindings(t *testing.T) {
 	}
 }
 
+func TestWithKeymapKeepsOldCopyURLName(t *testing.T) {
+	as, err := withKeymap([]Action{copyTicket("", nil)}, map[string]string{"copy-url": "c"})
+	if err != nil || as[0].Key != "c" {
+		t.Errorf("copy-url should rebind copy-ticket: %v %v", as, err)
+	}
+}
+
 func TestAppCollapsesTicketBranches(t *testing.T) {
 	m, _ := setup(t)
-	m = press(m, "j", "enter")
+	m = press(m, "j", "space")
 	if out := m.View(); strings.Contains(out, "A-1-api") || !strings.Contains(out, "2 branches hidden") {
-		t.Errorf("enter on ticket should hide branches:\n%s", out)
+		t.Errorf("space on ticket should hide branches:\n%s", out)
 	}
 	m = press(m, "r", "space")
 	if !strings.Contains(m.View(), "A-1-api") {
