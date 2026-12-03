@@ -251,7 +251,7 @@ func TestAppPickerMovesUp(t *testing.T) {
 func TestAppFooterFitsEightyColumns(t *testing.T) {
 	m, _ := setupActions(t, fixtureTickets())
 	m = send(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	if out := m.View(); !strings.Contains(out, "b Y y · enter fold") || !strings.Contains(out, "? help · q quit") {
+	if out := m.View(); !strings.Contains(out, "b Y y · space fold") || !strings.Contains(out, "? help · q quit") {
 		t.Errorf("footer cut:\n%s", out)
 	}
 }
