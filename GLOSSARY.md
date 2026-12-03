@@ -49,3 +49,15 @@ _Avoid_: Feature branch, head
 **Target branch**:
 The branch a pull request merges into, such as `master`, `uat` or `qa`.
 _Avoid_: Destination, base, dest
+
+**Merge column**:
+One configured target branch shown as a column, marking each branch and ticket as merged (`✓`), with a pull request open (`◐`), or neither (`·`).
+_Avoid_: Merge status, deploy column
+
+**Finished branch**:
+A source branch merged into every configured target branch, with no pull request open into one.
+_Avoid_: Done branch, merged branch
+
+**Mismatch**:
+A ticket whose status expects a target branch (per `statusTargets`) that not all of its branches are merged into.
+_Avoid_: Conflict, inconsistency

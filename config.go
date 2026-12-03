@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -17,15 +19,21 @@ type Config struct {
 	JQL     string
 	// action id -> key, e.g. {"copy-branch": "c"}
 	Keymap map[string]string
-	// target branches offered when opening a PR
+	// target branches offered when opening a PR, and shown as merge columns
 	PRTargets []string
+	// status names listed first, in this order; the rest follow by status category
+	StatusOrder []string
+	// status -> the PR target its tickets should be merged into, e.g. {"Ready for QA": "qa"}
+	StatusTargets map[string]string
 }
 
 type fileConfig struct {
-	BaseURL   string            `json:"baseUrl"`
-	JQL       string            `json:"jql"`
-	Keymap    map[string]string `json:"keymap"`
-	PRTargets []string          `json:"prTargets"`
+	BaseURL       string            `json:"baseUrl"`
+	JQL           string            `json:"jql"`
+	Keymap        map[string]string `json:"keymap"`
+	PRTargets     []string          `json:"prTargets"`
+	StatusOrder   []string          `json:"statusOrder"`
+	StatusTargets map[string]string `json:"statusTargets"`
 }
 
 var DefaultPRTargets = []string{"master", "uat", "qa"}
@@ -79,12 +87,23 @@ func loadConfig(getenv func(string) string, path string) (Config, error) {
 	if len(missing) > 0 {
 		return Config{}, fmt.Errorf("missing configuration: %s", strings.Join(missing, ", "))
 	}
-	c := Config{BaseURL: baseURL, Email: getenv("JIRA_EMAIL"), Token: getenv("JIRA_API_TOKEN"), JQL: file.JQL, Keymap: file.Keymap, PRTargets: file.PRTargets}
+	c := Config{BaseURL: baseURL, Email: getenv("JIRA_EMAIL"), Token: getenv("JIRA_API_TOKEN"), JQL: file.JQL, Keymap: file.Keymap, PRTargets: file.PRTargets,
+		StatusOrder: file.StatusOrder, StatusTargets: file.StatusTargets}
 	if c.JQL == "" {
 		c.JQL = DefaultJQL
 	}
 	if len(c.PRTargets) == 0 {
 		c.PRTargets = DefaultPRTargets
+	}
+	var bad []string
+	for status, target := range c.StatusTargets {
+		if !slices.Contains(c.PRTargets, target) {
+			bad = append(bad, fmt.Sprintf("%q → %q is not in prTargets (%s)", status, target, strings.Join(c.PRTargets, ", ")))
+		}
+	}
+	if len(bad) > 0 {
+		sort.Strings(bad)
+		return Config{}, errors.New("statusTargets: " + strings.Join(bad, "; "))
 	}
 	return c, nil
 }

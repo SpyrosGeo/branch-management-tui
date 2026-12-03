@@ -12,8 +12,8 @@ import (
 
 func fixtureTickets() []Ticket {
 	return []Ticket{
-		{ID: "1", Key: "A-1", Summary: "Login page", Status: "In Progress", Branches: []Branch{{Name: "feature/A-1-login", Repo: "web"}, {Name: "A-1-api", Repo: "api"}}},
-		{ID: "2", Key: "B-2", Summary: "Cart", Status: "Blocked"},
+		{ID: "1", Key: "A-1", Summary: "Login page", Status: "In Progress", StatusCategory: "indeterminate", Branches: []Branch{{Name: "feature/A-1-login", Repo: "web"}, {Name: "A-1-api", Repo: "api"}}},
+		{ID: "2", Key: "B-2", Summary: "Cart", Status: "Blocked", StatusCategory: "new"},
 	}
 }
 
@@ -35,48 +35,93 @@ func labels(rows []Row) []string {
 func TestBuildRows(t *testing.T) {
 	ts := fixtureTickets()
 	none := map[string]bool{}
-	if got := labels(buildRows(ts, "", none, nil)); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "feature/A-1-login", "A-1-api", "#Blocked(1)", "B-2"}) {
+	if got := labels(buildRows(ts, "", none, nil, Config{})); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "feature/A-1-login", "A-1-api", "#Blocked(1)", "B-2"}) {
 		t.Errorf("nesting: %v", got)
 	}
-	if got := labels(buildRows(ts, "API", none, nil)); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "A-1-api"}) {
+	if got := labels(buildRows(ts, "API", none, nil, Config{})); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "A-1-api"}) {
 		t.Errorf("branch filter: %v", got)
 	}
-	if got := buildRows(ts, "login page", none, nil); len(got) != 4 {
+	if got := buildRows(ts, "login page", none, nil, Config{}); len(got) != 4 {
 		t.Errorf("ticket match should keep all branches: %v", labels(got))
 	}
-	if got := buildRows(ts, "zzz", none, nil); len(got) != 0 {
+	if got := buildRows(ts, "zzz", none, nil, Config{}); len(got) != 0 {
 		t.Errorf("no match: %v", labels(got))
 	}
 }
 
 func TestBuildRowsGroupOrder(t *testing.T) {
 	var ts []Ticket
-	for i, s := range []string{"To Do", "Blocked", "Issue Found", "In Progress", "To Do", "Code Review"} {
-		ts = append(ts, Ticket{Key: fmt.Sprintf("K-%d", i), Status: s})
+	for i, s := range []string{"To Do/new", "Blocked/indeterminate", "Done/done", "Issue Found/indeterminate", "Odd/", "In Progress/indeterminate", "To Do/new", "Code Review/indeterminate"} {
+		name, cat, _ := strings.Cut(s, "/")
+		ts = append(ts, Ticket{Key: fmt.Sprintf("K-%d", i), Status: name, StatusCategory: cat})
 	}
-	var groups []string
-	for _, r := range buildRows(ts, "", map[string]bool{}, nil) {
-		if r.Ticket == nil {
-			groups = append(groups, fmt.Sprintf("%s(%d)", r.Group, r.Count))
+	groups := func(cfg Config) []string {
+		var out []string
+		for _, r := range buildRows(ts, "", map[string]bool{}, nil, cfg) {
+			if r.Ticket == nil {
+				out = append(out, fmt.Sprintf("%s(%d)", r.Group, r.Count))
+			}
 		}
+		return out
 	}
-	want := []string{"In Progress(1)", "Issue Found(1)", "Blocked(1)", "Code Review(1)", "To Do(2)"}
-	if !reflect.DeepEqual(groups, want) {
-		t.Errorf("order %v", groups)
+	if got, want := groups(Config{}), []string{"Blocked(1)", "Code Review(1)", "In Progress(1)", "Issue Found(1)", "To Do(2)", "Odd(1)", "Done(1)"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("by category: %v", got)
+	}
+	if got, want := groups(Config{StatusOrder: []string{"Issue Found", "In Progress"}}), []string{"Issue Found(1)", "In Progress(1)", "Blocked(1)", "Code Review(1)", "To Do(2)", "Odd(1)", "Done(1)"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("statusOrder first: %v", got)
+	}
+}
+
+func TestBuildRowsFinishedBranchesLast(t *testing.T) {
+	ts := fixtureTickets()
+	merged := func(targets ...string) (ps []PR) {
+		for _, x := range targets {
+			ps = append(ps, PR{Status: "MERGED", Target: x})
+		}
+		return ps
+	}
+	ts[0].Branches[0].PRs = merged("master", "qa")
+	cfg := Config{PRTargets: []string{"master", "qa"}}
+	if got := labels(buildRows(ts, "", nil, nil, cfg)); !reflect.DeepEqual(got[1:4], []string{"A-1", "A-1-api", "feature/A-1-login"}) {
+		t.Errorf("finished branch should go last: %v", got)
+	}
+	ts[0].Branches[0].PRs = append(merged("master"), PR{Status: "OPEN", Target: "qa"}, PR{Status: "MERGED", Target: "qa"})
+	if got := labels(buildRows(ts, "", nil, nil, cfg)); got[2] != "feature/A-1-login" {
+		t.Errorf("an open PR means unfinished: %v", got)
+	}
+}
+
+func TestBuildRowsMergeFilterTerms(t *testing.T) {
+	ts := fixtureTickets()
+	ts[0].Branches[0].PRs = []PR{{Status: "MERGED", Target: "qa"}}
+	for filter, want := range map[string][]string{
+		"@qa":         {"#In Progress(1)", "A-1", "feature/A-1-login"},
+		"!qa":         {"#In Progress(1)", "A-1", "A-1-api"},
+		"@qa !master": {"#In Progress(1)", "A-1", "feature/A-1-login"},
+		"@qa login":   {"#In Progress(1)", "A-1", "feature/A-1-login"},
+		"api !qa":     {"#In Progress(1)", "A-1", "A-1-api"},
+		"@qa api":     nil,
+		"@qa !qa":     nil,
+		"!":           nil, // a bare ! is text, and nothing contains it
+		"login page":  {"#In Progress(1)", "A-1", "feature/A-1-login", "A-1-api"},
+	} {
+		if got := labels(buildRows(ts, filter, nil, nil, Config{})); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %v, want %v", filter, got, want)
+		}
 	}
 }
 
 func TestBuildRowsFolding(t *testing.T) {
 	ts := fixtureTickets()
 	folded := map[string]bool{"In Progress": true}
-	if got := labels(buildRows(ts, "", folded, nil)); !reflect.DeepEqual(got, []string{"#In Progress(1)", "#Blocked(1)", "B-2"}) {
+	if got := labels(buildRows(ts, "", folded, nil, Config{})); !reflect.DeepEqual(got, []string{"#In Progress(1)", "#Blocked(1)", "B-2"}) {
 		t.Errorf("folded: %v", got)
 	}
-	if !buildRows(ts, "", folded, nil)[0].Folded {
+	if !buildRows(ts, "", folded, nil, Config{})[0].Folded {
 		t.Error("title should report folded")
 	}
 	// A filter match unfolds the group without forgetting the fold.
-	if got := labels(buildRows(ts, "api", folded, nil)); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "A-1-api"}) {
+	if got := labels(buildRows(ts, "api", folded, nil, Config{})); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "A-1-api"}) {
 		t.Errorf("filter should unfold: %v", got)
 	}
 	if !folded["In Progress"] {
@@ -145,6 +190,16 @@ func TestLoadConfig(t *testing.T) {
 		t.Errorf("got %+v", c)
 	}
 
+	env := envOf(map[string]string{"JIRA_BASE_URL": "https://x", "JIRA_EMAIL": "e", "JIRA_API_TOKEN": "t"})
+	os.WriteFile(path, []byte(`{"statusOrder":["Issue Found"],"statusTargets":{"Ready for QA":"qa"}}`), 0o600)
+	if c, err := loadConfig(env, path); err != nil || !reflect.DeepEqual(c.StatusOrder, []string{"Issue Found"}) || c.StatusTargets["Ready for QA"] != "qa" {
+		t.Errorf("status settings: %+v %v", c, err)
+	}
+	os.WriteFile(path, []byte(`{"prTargets":["main"],"statusTargets":{"Ready for QA":"qa"}}`), 0o600)
+	if _, err := loadConfig(env, path); err == nil || !strings.Contains(err.Error(), `statusTargets: "Ready for QA" → "qa" is not in prTargets (main)`) {
+		t.Errorf("unknown target: %v", err)
+	}
+
 	os.WriteFile(path, []byte(`{nope`), 0o600)
 	if _, err := loadConfig(envOf(nil), path); err == nil || !strings.Contains(err.Error(), "invalid JSON") {
 		t.Errorf("bad JSON: %v", err)
@@ -154,14 +209,14 @@ func TestLoadConfig(t *testing.T) {
 func TestBuildRowsCollapsedTicket(t *testing.T) {
 	ts := append(fixtureTickets(), Ticket{Key: "C-3", Status: "Blocked", Branches: []Branch{{Name: "C-3-only"}}})
 	collapsed := map[string]bool{"A-1": true, "C-3": true}
-	rows := buildRows(ts, "", nil, collapsed)
+	rows := buildRows(ts, "", nil, collapsed, Config{})
 	if got := labels(rows); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "#Blocked(2)", "B-2", "C-3", "C-3-only"}) {
 		t.Errorf("collapsed: %v", got)
 	}
 	if !rows[1].Folded || rows[4].Folded {
 		t.Error("only multi-branch tickets report collapsed")
 	}
-	if got := labels(buildRows(ts, "api", nil, collapsed)); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "A-1-api"}) {
+	if got := labels(buildRows(ts, "api", nil, collapsed, Config{})); !reflect.DeepEqual(got, []string{"#In Progress(1)", "A-1", "A-1-api"}) {
 		t.Errorf("filter should expand: %v", got)
 	}
 }

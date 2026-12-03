@@ -44,16 +44,15 @@ var (
 	box      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 )
 
-func statusStyle(status string) lipgloss.Style {
-	switch status {
-	case "In Progress":
+// statusStyle colors a status by its Jira category.
+func statusStyle(category string) lipgloss.Style {
+	switch category {
+	case "indeterminate":
 		return yellow
-	case "Issue Found":
-		return red
-	case "Blocked":
-		return magenta
-	case "To Do":
+	case "new":
 		return blue
+	case "done":
+		return green
 	}
 	return grey
 }
@@ -134,7 +133,7 @@ func (m model) fetch() tea.Cmd {
 	}
 }
 
-func (m model) rows() []Row { return buildRows(m.tickets, m.filter, m.folded, m.collapsed) }
+func (m model) rows() []Row { return buildRows(m.tickets, m.filter, m.folded, m.collapsed, m.cfg) }
 
 // rowID names a row independently of its position: a ticket row by key, a branch row by key and branch, a title by group.
 type rowID struct{ group, key, repo, branch string }
@@ -569,7 +568,7 @@ func (m model) detailViewString() string {
 	end := min(start+h, len(lines))
 	head := keyStyle.Render(d.Key)
 	if t := m.ticket(d.Key); t != nil {
-		head += " " + statusStyle(t.Status).Render("["+t.Status+"]")
+		head += " " + statusStyle(t.StatusCategory).Render("["+t.Status+"]")
 	}
 	title := lipgloss.NewStyle().Bold(true).Width(m.detailWidth()).MaxHeight(1).Render(head + " " + d.Summary)
 	hint := "j/k scroll · c comments · esc close"
@@ -936,7 +935,7 @@ func (m model) rowLine(r Row, active bool) string {
 		left, _, _ := m.columns()
 		text := fmt.Sprintf("── %s %s (%d) ", arrow, r.Group, r.Count)
 		text += strings.Repeat("─", max(0, left-lipgloss.Width(text)))
-		style := statusStyle(r.Group).Bold(true)
+		style := statusStyle(r.Category).Bold(true)
 		var heads []cell
 		for _, t := range m.cfg.PRTargets {
 			heads = append(heads, cell{t, style.Render(t)})
@@ -961,7 +960,7 @@ func (m model) rowLine(r Row, active bool) string {
 			text.plain += "  " + strings.Join(plain, ", ")
 			text.styled += "  " + strings.Join(styled, ", ")
 		}
-		if leaving {
+		if leaving || finished(b, m.cfg.PRTargets) {
 			text.styled = dim.Render(text.plain)
 		}
 		return m.lay(text, m.markCells(func(target string) mergeMark { return branchMark(b, target) }), active)
@@ -975,6 +974,9 @@ func (m model) rowLine(r Row, active bool) string {
 		notes = append(notes, "branch lookup failed")
 	case len(t.Branches) == 0:
 		notes = append(notes, "no branch")
+	}
+	if target, ok := mismatch(t, m.cfg); ok {
+		notes = append(notes, "⚠ not all in "+target)
 	}
 	switch {
 	case t.Away && t.Assignee == nil:
@@ -993,7 +995,7 @@ func (m model) rowLine(r Row, active bool) string {
 		note += "  " + a.Name
 	}
 	text := cell{"  " + t.Key + " [" + t.Status + "] " + t.Summary + note,
-		"  " + keyStyle.Render(t.Key) + " " + statusStyle(t.Status).Render("["+t.Status+"]") + " " + t.Summary + dim.Render(note)}
+		"  " + keyStyle.Render(t.Key) + " " + statusStyle(t.StatusCategory).Render("["+t.Status+"]") + " " + t.Summary + dim.Render(note)}
 	if leaving {
 		text.styled = dim.Render(text.plain)
 	}

@@ -30,7 +30,7 @@ func main() {
 		showDetail(jira.IssueDetail),
 		openTicket(cfg.BaseURL, openBrowser),
 		openBitbucket(openBrowser),
-		transitionTicket(cfg.BaseURL, jira.Transitions, jira.Transition, openBrowser),
+		transitionTicket(cfg.BaseURL, cfg.StatusTargets, jira.Transitions, jira.Transition, openBrowser),
 		assignTicket(jira.AssignableUsers, jira.Myself, jira.Assign),
 		openPR(cfg.PRTargets, openBrowser),
 	}, cfg.Keymap)

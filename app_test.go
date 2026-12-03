@@ -231,6 +231,25 @@ func TestAppMergeColumns(t *testing.T) {
 	}
 }
 
+func TestAppMismatchMark(t *testing.T) {
+	ts := append(fixtureTickets(), Ticket{Key: "C-3", Status: "In Progress", StatusCategory: "indeterminate"})
+	ts[0].Branches[0].PRs = []PR{{Status: "MERGED", Target: "qa"}}
+	ts[0].Branches[1].PRs = []PR{{Status: "OPEN", Target: "qa"}}
+	view := func(ts []Ticket) string {
+		m := newModel(func() ([]Ticket, error) { return ts, nil }, nil)
+		m.cfg = Config{PRTargets: []string{"master", "qa"}, StatusTargets: map[string]string{"In Progress": "qa"}}
+		return send(m, m.Init()()).View()
+	}
+	out := view(ts)
+	if !strings.Contains(out, "Login page — ⚠ not all in qa") || strings.Contains(out, "C-3 [In Progress]  — ⚠") || strings.Count(out, "⚠") != 1 {
+		t.Errorf("A-1 alone should be marked:\n%s", out)
+	}
+	ts[0].Branches[1].PRs = []PR{{Status: "MERGED", Target: "qa"}}
+	if out := view(ts); strings.Contains(out, "⚠") {
+		t.Errorf("all merged: no mark:\n%s", out)
+	}
+}
+
 func setupActions(t *testing.T, ts []Ticket) (tea.Model, *[]string) {
 	got := &[]string{}
 	rec := func(s string) error { *got = append(*got, s); return nil }
@@ -523,7 +542,7 @@ func setupTicketActions(t *testing.T, ts []Ticket) (tea.Model, *[]string) {
 	me := func() (string, error) { return "me-id", nil }
 	assign := func(key, id string) error { *got = append(*got, "assign "+key+" "+id); return nil }
 	actions := []Action{
-		transitionTicket("https://x.atlassian.net", list, apply, rec),
+		transitionTicket("https://x.atlassian.net", map[string]string{"Done": "qa"}, list, apply, rec),
 		assignTicket(users, me, assign),
 		openPR([]string{"master", "uat", "qa"}, rec),
 	}
@@ -543,6 +562,24 @@ func TestAppTransitionUpdatesRow(t *testing.T) {
 	out = press(m, "enter").View()
 	if strings.Join(*got, "|") != "transition A-1 11" || !strings.Contains(out, "A-1 → In Review") || !strings.Contains(out, "[In Review]") {
 		t.Errorf("got %v\n%s", *got, out)
+	}
+}
+
+func TestAppTransitionMatchingMergesFirst(t *testing.T) {
+	ts := fixtureTickets()
+	ts[0].Branches[0].PRs = []PR{{Status: "MERGED", Target: "qa"}}
+	m, _ := setupTicketActions(t, ts)
+	if out := press(m, "j", "t").View(); !strings.Contains(out, "> In Review") {
+		t.Errorf("one branch unmerged: order unchanged:\n%s", out)
+	}
+	ts[0].Branches[1].PRs = []PR{{Status: "MERGED", Target: "qa"}}
+	m, got := setupTicketActions(t, ts)
+	if out := press(m, "j", "t").View(); !strings.Contains(out, "> Close → Done\n") && !strings.Contains(out, "> Close → Done ") || strings.Index(out, "Finish → Done") > strings.Index(out, "In Review") {
+		t.Errorf("transitions into Done should lead:\n%s", out)
+	}
+	press(m, "j", "t", "down", "enter")
+	if strings.Join(*got, "|") != "transition A-1 41" {
+		t.Errorf("the chosen label should run its own transition: %v", *got)
 	}
 }
 

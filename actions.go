@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -313,7 +314,8 @@ func transitionLabels(ts []Transition) []string {
 	return out
 }
 
-func transitionTicket(baseURL string, list func(key string) ([]Transition, error), apply func(key, id string) error, open func(string) error) Action {
+// transitionTicket offers Jira's transitions; those into a status whose statusTargets target every branch is merged into come first.
+func transitionTicket(baseURL string, statusTargets map[string]string, list func(key string) ([]Transition, error), apply func(key, id string) error, open func(string) error) Action {
 	return Action{
 		ID:    "transition",
 		Key:   "t",
@@ -328,6 +330,11 @@ func transitionTicket(baseURL string, list func(key string) ([]Transition, error
 			if len(ts) == 0 {
 				return errors.New(key + " has no transitions")
 			}
+			ready := func(tr Transition) bool {
+				target, ok := statusTargets[tr.To]
+				return ok && len(c.Ticket.Branches) > 0 && !slices.ContainsFunc(c.Ticket.Branches, func(b Branch) bool { return branchMark(&b, target).sym != "✓" })
+			}
+			sort.SliceStable(ts, func(a, b int) bool { return ready(ts[a]) && !ready(ts[b]) })
 			c.Pick("Transition "+key+" ["+c.Ticket.Status+"]", transitionLabels(ts), false, func(c ActionContext) error {
 				t := ts[c.Choice]
 				if t.NeedsFields {
