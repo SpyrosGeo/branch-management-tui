@@ -61,10 +61,12 @@ type statusMsg struct {
 
 // doneMsg ends an action; an empty status leaves the status line as it was, except a stale busy refusal.
 type doneMsg struct {
+	safe   bool // a safe action ended; the busy lock belongs to another one
 	status statusMsg
 	detail *Detail // set when the action asked to show a ticket's detail
-	// ticketKey's status becomes ticketStatus in the list, without a reload; empty for no change.
-	ticketKey, ticketStatus string
+	// edit changes ticketKey's ticket in the list, without a reload; nil for no change.
+	ticketKey string
+	edit      func(*Ticket)
 }
 
 var busyStatus = statusMsg{"busy: wait for the current action", true}
@@ -98,7 +100,8 @@ type model struct {
 	collapsed map[string]bool // ticket keys with branches hidden; kept across refreshes
 	loading   bool
 	status    statusMsg
-	cursor    int
+	cursor    int   // index of the selected row when it was last resolved; the fallback when at is gone
+	at        rowID // the selected row, so the cursor stays on it when rows change
 	filter    string
 	filtering bool
 	help      bool
@@ -124,7 +127,49 @@ func (m model) fetch() tea.Cmd {
 
 func (m model) rows() []Row { return buildRows(m.tickets, m.filter, m.folded, m.collapsed) }
 
-func (m model) sel(n int) int { return max(0, min(m.cursor, n-1)) }
+// rowID names a row independently of its position: a ticket row by key, a branch row by key and branch, a title by group.
+type rowID struct{ group, key, repo, branch string }
+
+func idOf(r Row) rowID {
+	id := rowID{group: r.Group}
+	if r.Ticket != nil {
+		id.key = r.Ticket.Key
+	}
+	if r.Branch != nil {
+		id.repo, id.branch = r.Branch.Repo, r.Branch.Name
+	}
+	return id
+}
+
+// sel finds the selected row; when it is gone, its ticket, then its group title, then the old position.
+func (m model) sel(rows []Row) int {
+	ticket, title := -1, -1
+	for i, r := range rows {
+		switch id := idOf(r); {
+		case m.at.key != "" && id.key == m.at.key && id.repo == m.at.repo && id.branch == m.at.branch:
+			return i
+		case m.at.key != "" && id.key == m.at.key && id.branch == "" && ticket < 0:
+			ticket = i
+		case r.Ticket == nil && r.Group == m.at.group && title < 0:
+			title = i
+		}
+	}
+	if ticket >= 0 {
+		return ticket
+	}
+	if title >= 0 {
+		return title
+	}
+	return max(0, min(m.cursor, len(rows)-1))
+}
+
+// moveTo selects row i.
+func (m model) moveTo(rows []Row, i int) model {
+	if i >= 0 && i < len(rows) {
+		m.cursor, m.at = i, idOf(rows[i])
+	}
+	return m
+}
 
 // lookupFailures names the tickets whose branch or pull request lookups failed.
 func lookupFailures(tickets []Ticket) string {
@@ -168,24 +213,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = statusMsg{f, true}
 		}
 	case doneMsg:
-		m.busy = false
+		if !msg.safe {
+			m.busy = false
+		}
 		if msg.detail != nil {
 			m.detail = &detailView{Detail: *msg.detail}
 		}
 		if msg.status.text != "" || m.status == busyStatus {
 			m.status = msg.status
 		}
-		if msg.ticketKey != "" {
+		if msg.edit != nil {
 			// Copy: rows from the previous slice may still be read by an action in flight.
 			m.tickets = append([]Ticket(nil), m.tickets...)
 			for i := range m.tickets {
 				if m.tickets[i].Key == msg.ticketKey {
-					m.tickets[i].Status = msg.ticketStatus
+					msg.edit(&m.tickets[i])
 				}
 			}
 		}
 	case pickMsg:
-		m.busy = false
+		if !msg.action.Safe {
+			m.busy = false
+		}
 		m.pick = &picker{pickMsg: msg}
 	case tea.KeyMsg:
 		return m.key(msg)
@@ -193,16 +242,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// setFold folds or unfolds group g and moves the cursor to its title when folding.
+// setFold folds or unfolds group g; a cursor inside a folded group falls back to its title (sel).
 func (m model) setFold(g string, fold bool) model {
 	m.folded[g] = fold
-	if fold {
-		for i, r := range m.rows() {
-			if r.Ticket == nil && r.Group == g {
-				m.cursor = i
-			}
-		}
-	}
 	return m
 }
 
@@ -225,7 +267,6 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		default:
 			m.filter = editText(m.filter, k)
 		}
-		m.cursor = 0
 		return m, nil
 	}
 	if m.help {
@@ -233,7 +274,7 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	rows := m.rows()
-	sel := m.sel(len(rows))
+	sel := m.sel(rows)
 	var row Row
 	if len(rows) > 0 {
 		row = rows[sel]
@@ -242,13 +283,13 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q":
 		return m, tea.Quit
 	case "j", "down":
-		m.cursor = min(sel+1, len(rows)-1)
+		m = m.moveTo(rows, min(sel+1, len(rows)-1))
 	case "k", "up":
-		m.cursor = max(sel-1, 0)
+		m = m.moveTo(rows, max(sel-1, 0))
 	case "g":
-		m.cursor = 0
+		m = m.moveTo(rows, 0)
 	case "G":
-		m.cursor = len(rows) - 1
+		m = m.moveTo(rows, len(rows)-1)
 	case "/":
 		m.filtering = true
 	case "?":
@@ -277,21 +318,40 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m = m.setFold(row.Group, false)
 		}
 	default:
-		if row.Ticket == nil {
-			break
-		}
 		for _, a := range m.actions {
-			if a.Key == s {
-				if m.busy {
-					m.status = busyStatus
-					return m, nil
-				}
-				m.busy, m.status = true, statusMsg{}
-				return m, startAction(a, row)
+			switch {
+			case a.Key != s:
+			case row.Ticket == nil:
+				m.status = statusMsg{"select a ticket first", true}
+				return m, nil
+			default:
+				return m.start(a, row)
 			}
 		}
 	}
 	return m, nil
+}
+
+// start runs a, refusing an unsafe action while another one is busy.
+func (m model) start(a Action, row Row) (tea.Model, tea.Cmd) {
+	if a.Safe {
+		return m, startAction(a, row)
+	}
+	if m.busy {
+		m.status = busyStatus
+		return m, nil
+	}
+	m.busy, m.status = true, statusMsg{}
+	return m, startAction(a, row)
+}
+
+// choose runs a picker's action with the chosen option or typed text; the busy lock is as in start.
+func (m model) choose(a Action, row Row, choice int, text string) (tea.Model, tea.Cmd) {
+	m.pick = nil
+	if !a.Safe {
+		m.busy, m.status = true, statusMsg{}
+	}
+	return m, runAction(a, row, choice, text)
 }
 
 // editText applies a typing key to s: runes and space append, backspace deletes.
@@ -437,7 +497,7 @@ func (m model) detailViewString() string {
 }
 
 func failed(a Action, err error) doneMsg {
-	return doneMsg{status: statusMsg{fmt.Sprintf("%s failed: %v", a.Label, err), true}}
+	return doneMsg{safe: a.Safe, status: statusMsg{fmt.Sprintf("%s failed: %v", a.Label, err), true}}
 }
 
 // startAction runs Choose off the UI thread, then either runs the only option or opens the picker.
@@ -461,15 +521,22 @@ func startAction(a Action, row Row) tea.Cmd {
 
 func runAction(a Action, row Row, choice int, text string) tea.Cmd {
 	return func() tea.Msg {
-		var last, status string
+		var last string
+		var edits []func(*Ticket)
 		var detail *Detail
 		var next *pickMsg
 		err := a.Run(ActionContext{Ticket: row.Ticket, Branch: row.Branch, Choice: choice, Text: text,
-			Notify:    func(s string) { last = s },
-			Show:      func(d Detail) { detail = &d },
-			SetStatus: func(s string) { status = s },
+			Notify: func(s string) { last = s },
+			Show:   func(d Detail) { detail = &d },
+			SetStatus: func(s, cat string) {
+				edits = append(edits, func(t *Ticket) { t.Status, t.StatusCategory, t.Closed = s, cat, cat == "done" })
+			},
+			SetAssignee: func(u *User, mine bool) {
+				edits = append(edits, func(t *Ticket) { t.Assignee, t.Away = u, !mine })
+			},
 			Pick: func(title string, options []string, other bool, then func(ActionContext) error) {
-				next = &pickMsg{Action{ID: a.ID, Key: a.Key, Label: a.Label, Run: then}, row, title, options, other}
+				a.Choose, a.Run = nil, then
+				next = &pickMsg{a, row, title, options, other}
 			}})
 		switch {
 		case err != nil:
@@ -479,9 +546,13 @@ func runAction(a Action, row Row, choice int, text string) tea.Cmd {
 		case next != nil:
 			return *next
 		}
-		d := doneMsg{status: statusMsg{last, false}, detail: detail}
-		if status != "" {
-			d.ticketKey, d.ticketStatus = row.Ticket.Key, status
+		d := doneMsg{safe: a.Safe, status: statusMsg{last, false}, detail: detail}
+		if len(edits) > 0 {
+			d.ticketKey, d.edit = row.Ticket.Key, func(t *Ticket) {
+				for _, e := range edits {
+					e(t)
+				}
+			}
 		}
 		return d
 	}
@@ -527,7 +598,7 @@ func (m model) View() string {
 	}
 
 	rows := m.rows()
-	sel := m.sel(len(rows))
+	sel := m.sel(rows)
 	// Scroll window keeps the cursor in view; 3 lines reserved for filter, status and footer.
 	height := max(1, m.height-3)
 	start := max(0, min(sel-height/2, len(rows)-height))
@@ -647,18 +718,34 @@ func rowLine(r Row, active bool, width int) string {
 		return line
 	}
 
+	var notes []string
+	switch {
+	case r.Folded:
+		notes = append(notes, fmt.Sprintf("%d branches hidden", len(t.Branches)))
+	case len(t.Branches) == 0 && t.BranchError != "":
+		notes = append(notes, "branch lookup failed")
+	case len(t.Branches) == 0:
+		notes = append(notes, "no branch")
+	}
+	switch {
+	case t.Away && t.Assignee == nil:
+		notes = append(notes, "unassigned")
+	case t.Away:
+		notes = append(notes, "→ "+t.Assignee.Name)
+	}
+	if t.Away || t.Closed {
+		notes = append(notes, "gone on refresh")
+	}
 	note := ""
-	if r.Folded {
-		note = fmt.Sprintf(" — %d branches hidden", len(t.Branches))
+	if len(notes) > 0 {
+		note = " — " + strings.Join(notes, " · ")
 	}
-	if len(t.Branches) == 0 {
-		note = " — no branch"
-		if t.BranchError != "" {
-			note = " — branch lookup failed"
-		}
-	}
-	if active {
-		return inverse.Render("  " + t.Key + " [" + t.Status + "] " + t.Summary + note)
+	plain := "  " + t.Key + " [" + t.Status + "] " + t.Summary + note
+	switch {
+	case active:
+		return inverse.Render(plain)
+	case t.Away || t.Closed:
+		return dim.Render(plain)
 	}
 	return "  " + keyStyle.Render(t.Key) + " " + statusStyle(t.Status).Render("["+t.Status+"]") + " " + t.Summary + dim.Render(note)
 }

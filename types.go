@@ -19,10 +19,16 @@ type PR struct {
 }
 
 type Ticket struct {
-	ID       string
-	Key      string
-	Summary  string
-	Status   string
+	ID      string
+	Key     string
+	Summary string
+	Status  string
+	// StatusCategory is Jira's category key for Status: "new", "indeterminate" or "done"; empty when unknown.
+	StatusCategory string
+	Assignee       *User // nil when unassigned
+	// Set by an action that took the ticket out of the user's list; it shows dimmed until the next refresh.
+	Away     bool // assigned to someone else, or unassigned
+	Closed   bool // moved to a done-category status
 	Branches []Branch
 	// Set when a lookup for this ticket failed; the ticket still shows.
 	BranchError string
@@ -48,7 +54,8 @@ type Transition struct {
 	ID          string
 	Name        string
 	To          string
-	NeedsFields bool // a required field without a default; the app cannot fill it in
+	ToCategory  string // status category key of To, like Ticket.StatusCategory
+	NeedsFields bool   // a required field without a default; the app cannot fill it in
 }
 
 // User is a Jira user a ticket can be assigned to.

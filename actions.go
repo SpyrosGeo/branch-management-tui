@@ -22,16 +22,31 @@ type ActionContext struct {
 	Notify func(msg string)
 	Show   func(d Detail) // opens the detail popup once the action finishes
 	// SetStatus shows the ticket in the new status once the action finishes, without a reload.
-	SetStatus func(status string)
+	SetStatus func(status, category string)
+	// SetAssignee shows the new assignee once the action finishes; mine is false when the ticket left the user.
+	SetAssignee func(u *User, mine bool)
 	// Pick opens a picker once Run returns; then runs with the choice. other adds "Other…" for typed text.
 	Pick func(title string, options []string, other bool, then func(ActionContext) error)
 }
+
+// Target says which rows an action is meant for.
+type Target int
+
+const (
+	// OnTicket actions act on the row's ticket; on a branch row, on its ticket.
+	OnTicket Target = iota
+	// OnBranch actions act on one branch; on a ticket row they ask which one (Choose: chooseBranch).
+	OnBranch
+)
 
 // Action: add a feature by appending one to the list in main.go; footer and help pick it up.
 type Action struct {
 	ID    string
 	Key   string
 	Label string
+	Short string // footer label, one or two words
+	On    Target
+	Safe  bool // runs while another action is busy: no Jira writes and nothing that opens a popup
 	// Choose, when set, runs first and lists options; one option runs directly, more open the picker.
 	Choose func(t *Ticket, b *Branch) (title string, options []string, err error)
 	Run    func(ctx ActionContext) error
@@ -93,6 +108,9 @@ func openBitbucket(open func(string) error) Action {
 		ID:     "open-bitbucket",
 		Key:    "b",
 		Label:  "open in Bitbucket",
+		Short:  "bitbucket",
+		On:     OnBranch,
+		Safe:   true,
 		Choose: chooseBranch,
 		Run: func(c ActionContext) error {
 			b := rowBranches(c.Ticket, c.Branch)[c.Choice]
@@ -118,6 +136,8 @@ func copyText(id, key, label string, text func(*Ticket) string, copy func(string
 		ID:    id,
 		Key:   key,
 		Label: label,
+		Short: "copy",
+		Safe:  true,
 		Run: func(c ActionContext) error {
 			s := text(c.Ticket)
 			if err := copy(s); err != nil {
@@ -139,18 +159,15 @@ func writeClipboard(text string) error {
 
 func copyBranch(copy func(string) error) Action {
 	return Action{
-		ID:    "copy-branch",
-		Key:   "y",
-		Label: "copy branch",
+		ID:     "copy-branch",
+		Key:    "y",
+		Label:  "copy branch",
+		Short:  "branch",
+		On:     OnBranch,
+		Safe:   true,
+		Choose: chooseBranch,
 		Run: func(c ActionContext) error {
-			b := c.Branch
-			if b == nil && len(c.Ticket.Branches) > 0 {
-				b = &c.Ticket.Branches[0]
-			}
-			if b == nil {
-				c.Notify(c.Ticket.Key + ": nothing to copy")
-				return nil
-			}
+			b := rowBranches(c.Ticket, c.Branch)[c.Choice]
 			if err := copy(b.Name); err != nil {
 				return err
 			}
@@ -190,6 +207,8 @@ func openTicket(baseURL string, open func(string) error) Action {
 		ID:    "open-ticket",
 		Key:   "o",
 		Label: "open in browser",
+		Short: "jira",
+		Safe:  true,
 		Run: func(c ActionContext) error {
 			if err := open(baseURL + "/browse/" + c.Ticket.Key); err != nil {
 				return err
@@ -205,6 +224,7 @@ func showDetail(fetch func(key string) (Detail, error)) Action {
 		ID:    "show-detail",
 		Key:   "s",
 		Label: "show description and comments",
+		Short: "detail",
 		Run: func(c ActionContext) error {
 			d, err := fetch(c.Ticket.Key)
 			if err != nil {
@@ -284,6 +304,7 @@ func transitionTicket(baseURL string, list func(key string) ([]Transition, error
 		ID:    "transition",
 		Key:   "t",
 		Label: "transition ticket",
+		Short: "move",
 		Run: func(c ActionContext) error {
 			key := c.Ticket.Key
 			ts, err := list(key)
@@ -305,7 +326,7 @@ func transitionTicket(baseURL string, list func(key string) ([]Transition, error
 				if err := apply(key, t.ID); err != nil {
 					return err
 				}
-				c.SetStatus(t.To)
+				c.SetStatus(t.To, t.ToCategory)
 				c.Notify(key + " → " + t.To)
 				return nil
 			})
@@ -319,6 +340,7 @@ func assignTicket(users func(key string) ([]User, error), me func() (string, err
 		ID:    "assign",
 		Key:   "a",
 		Label: "assign ticket",
+		Short: "assign",
 		Run: func(c ActionContext) error {
 			key := c.Ticket.Key
 			us, err := users(key)
@@ -330,25 +352,33 @@ func assignTicket(users func(key string) ([]User, error), me func() (string, err
 				opts = append(opts, u.Name)
 			}
 			c.Pick("Assign "+key, opts, false, func(c ActionContext) error {
-				id, name := "", ""
+				var u *User
+				mine := false
 				switch c.Choice {
 				case 0:
-					var err error
-					if id, err = me(); err != nil {
+					id, err := me()
+					if err != nil {
 						return err
 					}
-					name = "me"
+					u, mine = &User{AccountID: id, Name: "me"}, true
 				case 1:
 				default:
-					id, name = us[c.Choice-2].AccountID, us[c.Choice-2].Name
+					u = &us[c.Choice-2]
+					myID, _ := me() // unknown: treat as someone else, which only dims the row
+					mine = u.AccountID == myID
+				}
+				id := ""
+				if u != nil {
+					id = u.AccountID
 				}
 				if err := assign(key, id); err != nil {
 					return err
 				}
-				if id == "" {
+				c.SetAssignee(u, mine)
+				if u == nil {
 					c.Notify(key + " unassigned")
 				} else {
-					c.Notify(key + " → " + name)
+					c.Notify(key + " → " + u.Name)
 				}
 				return nil
 			})
@@ -376,6 +406,9 @@ func openPR(targets []string, open func(string) error) Action {
 		ID:     "open-pr",
 		Key:    "p",
 		Label:  "open PR to a target branch",
+		Short:  "new PR",
+		On:     OnBranch,
+		Safe:   true,
 		Choose: chooseBranch,
 		Run: func(c ActionContext) error {
 			b := rowBranches(c.Ticket, c.Branch)[c.Choice]

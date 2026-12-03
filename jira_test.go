@@ -47,8 +47,11 @@ func TestSearchTicketsPaginatesWithAuth(t *testing.T) {
 	if !reflect.DeepEqual(keys, []string{"P00535-43", "P00535-41", "P00268-1431"}) {
 		t.Errorf("keys %v", keys)
 	}
-	if tickets[1].Status != "Ready For QA" {
-		t.Errorf("status %q", tickets[1].Status)
+	if tk := tickets[1]; tk.Status != "Ready For QA" || tk.StatusCategory != "indeterminate" || tk.Assignee == nil || *tk.Assignee != (User{"u9", "Ann"}) {
+		t.Errorf("ticket %+v", tk)
+	}
+	if tickets[0].Assignee != nil {
+		t.Errorf("unassigned ticket got %+v", tickets[0].Assignee)
 	}
 	if want := "Basic " + base64.StdEncoding.EncodeToString([]byte("me@x:t")); auth != want {
 		t.Errorf("auth %q", auth)
@@ -252,7 +255,7 @@ func TestTicketWrites(t *testing.T) {
 		case "/rest/api/3/issue/A-1/transitions":
 			if r.Method == "GET" {
 				w.Write([]byte(`{"transitions":[{"id":"11","name":"Review","to":{"name":"In Review"},"fields":{"x":{"required":true,"hasDefaultValue":true}}},
-					{"id":"31","name":"Close","to":{"name":"Done"},"fields":{"resolution":{"required":true,"hasDefaultValue":false}}}]}`))
+					{"id":"31","name":"Close","to":{"name":"Done","statusCategory":{"key":"done"}},"fields":{"resolution":{"required":true,"hasDefaultValue":false}}}]}`))
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -273,7 +276,7 @@ func TestTicketWrites(t *testing.T) {
 	j := createJira(Config{BaseURL: srv.URL}, srv.Client())
 
 	ts, err := j.Transitions("A-1")
-	want := []Transition{{ID: "11", Name: "Review", To: "In Review"}, {ID: "31", Name: "Close", To: "Done", NeedsFields: true}}
+	want := []Transition{{ID: "11", Name: "Review", To: "In Review"}, {ID: "31", Name: "Close", To: "Done", ToCategory: "done", NeedsFields: true}}
 	if err != nil || !reflect.DeepEqual(ts, want) {
 		t.Errorf("transitions %+v %v", ts, err)
 	}

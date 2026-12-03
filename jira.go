@@ -51,14 +51,23 @@ type searchResponse struct {
 		ID     string `json:"id"`
 		Key    string `json:"key"`
 		Fields struct {
-			Summary string `json:"summary"`
-			Status  struct {
-				Name string `json:"name"`
-			} `json:"status"`
+			Summary  string     `json:"summary"`
+			Status   jiraStatus `json:"status"`
+			Assignee *struct {
+				AccountID   string `json:"accountId"`
+				DisplayName string `json:"displayName"`
+			} `json:"assignee"`
 		} `json:"fields"`
 	} `json:"issues"`
 	NextPageToken string `json:"nextPageToken"`
 	IsLast        bool   `json:"isLast"`
+}
+
+type jiraStatus struct {
+	Name     string `json:"name"`
+	Category struct {
+		Key string `json:"key"`
+	} `json:"statusCategory"`
 }
 
 type devStatusResponse struct {
@@ -162,7 +171,7 @@ func (j *Jira) SearchTickets(jql string) ([]Ticket, error) {
 	var out []Ticket
 	pageToken := ""
 	for {
-		q := url.Values{"jql": {jql}, "fields": {"summary,status"}, "maxResults": {"100"}}
+		q := url.Values{"jql": {jql}, "fields": {"summary,status,assignee"}, "maxResults": {"100"}}
 		if pageToken != "" {
 			q.Set("nextPageToken", pageToken)
 		}
@@ -171,7 +180,11 @@ func (j *Jira) SearchTickets(jql string) ([]Ticket, error) {
 			return nil, err
 		}
 		for _, i := range data.Issues {
-			out = append(out, Ticket{ID: i.ID, Key: i.Key, Summary: stripControl(i.Fields.Summary), Status: i.Fields.Status.Name})
+			t := Ticket{ID: i.ID, Key: i.Key, Summary: stripControl(i.Fields.Summary), Status: i.Fields.Status.Name, StatusCategory: i.Fields.Status.Category.Key}
+			if a := i.Fields.Assignee; a != nil {
+				t.Assignee = &User{AccountID: a.AccountID, Name: stripControl(a.DisplayName)}
+			}
+			out = append(out, t)
 		}
 		if data.IsLast || data.NextPageToken == "" {
 			return out, nil
@@ -244,11 +257,9 @@ func issuePath(key string) string { return "/rest/api/3/issue/" + url.PathEscape
 func (j *Jira) Transitions(key string) ([]Transition, error) {
 	var data struct {
 		Transitions []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-			To   struct {
-				Name string `json:"name"`
-			} `json:"to"`
+			ID     string     `json:"id"`
+			Name   string     `json:"name"`
+			To     jiraStatus `json:"to"`
 			Fields map[string]struct {
 				Required        bool `json:"required"`
 				HasDefaultValue bool `json:"hasDefaultValue"`
@@ -264,7 +275,7 @@ func (j *Jira) Transitions(key string) ([]Transition, error) {
 		for _, f := range t.Fields {
 			needs = needs || (f.Required && !f.HasDefaultValue)
 		}
-		out = append(out, Transition{ID: t.ID, Name: stripControl(t.Name), To: stripControl(t.To.Name), NeedsFields: needs})
+		out = append(out, Transition{ID: t.ID, Name: stripControl(t.Name), To: stripControl(t.To.Name), ToCategory: t.To.Category.Key, NeedsFields: needs})
 	}
 	return out, nil
 }

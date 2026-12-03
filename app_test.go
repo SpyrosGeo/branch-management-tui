@@ -64,14 +64,58 @@ func TestAppCopiesBranchUnderCursor(t *testing.T) {
 	}
 }
 
-func TestAppLastRowNothingToCopy(t *testing.T) {
-	m, copied := setup(t)
-	m = press(m, "G", "y")
-	if len(*copied) != 0 {
+func TestAppCopyBranchAsksWhichBranch(t *testing.T) {
+	ts := append(fixtureTickets(), Ticket{Key: "C-3", Status: "Blocked", Branches: []Branch{{Name: "C-3-only", Repo: "web"}}})
+	m := newModel(func() ([]Ticket, error) { return ts, nil }, nil)
+	copied := &[]string{}
+	m.actions = []Action{copyBranch(func(s string) error { *copied = append(*copied, s); return nil })}
+	var tm tea.Model = send(m, m.Init()())
+	if out := press(tm, "j", "y").View(); !strings.Contains(out, "Branch for A-1") || len(*copied) != 0 {
+		t.Fatalf("ticket with two branches should ask: %v\n%s", *copied, out)
+	}
+	press(tm, "j", "y", "j", "enter")
+	press(tm, "G", "y")
+	if strings.Join(*copied, "|") != "A-1-api|C-3-only" {
 		t.Errorf("copied %v", *copied)
 	}
-	if !strings.Contains(m.View(), "B-2: nothing to copy") {
-		t.Errorf("status missing:\n%s", m.View())
+	if out := press(tm, "G", "k", "k", "y").View(); !strings.Contains(out, "copy branch failed: B-2 has no branch") {
+		t.Errorf("no-branch error missing:\n%s", out)
+	}
+}
+
+func TestAppActionOnGroupTitle(t *testing.T) {
+	m, copied := setup(t)
+	if out := press(m, "y").View(); len(*copied) != 0 || !strings.Contains(out, "select a ticket first") {
+		t.Errorf("copied %v\n%s", *copied, out)
+	}
+	if out := press(m, "x").View(); strings.Contains(out, "select a ticket first") {
+		t.Errorf("unbound key should stay silent:\n%s", out)
+	}
+}
+
+func TestAppCursorFollowsRow(t *testing.T) {
+	loads := 0
+	load := func() ([]Ticket, error) {
+		loads++
+		ts := fixtureTickets()
+		if loads > 1 { // B-2 moves to the top group, above A-1
+			ts[1].Status = "In Progress"
+			ts[0], ts[1] = ts[1], ts[0]
+		}
+		return ts, nil
+	}
+	copied := &[]string{}
+	rec := func(s string) error { *copied = append(*copied, s); return nil }
+	m := newModel(load, []Action{copyURL("https://x", rec), copyBranch(rec)})
+	var tm tea.Model = send(m, m.Init()())
+
+	press(tm, "G", "r", "Y")
+	// filter hides the rows above the cursor
+	press(tm, "j", "j", "j", "/", "a", "p", "i", "enter", "y")
+	// filter hides the selected branch: the cursor falls back to its ticket
+	press(tm, "j", "j", "j", "/", "f", "e", "a", "t", "enter", "Y")
+	if strings.Join(*copied, "|") != "https://x/browse/B-2|A-1-api|https://x/browse/A-1" {
+		t.Errorf("copied %v", *copied)
 	}
 }
 
@@ -237,35 +281,37 @@ func TestAppCopiesTicketURL(t *testing.T) {
 	}
 }
 
-func TestAppRefusesActionWhileBusy(t *testing.T) {
-	m, copied := setupActions(t, fixtureTickets())
+func TestAppRefusesUnsafeActionWhileBusy(t *testing.T) {
+	m, got := setupTicketActions(t, fixtureTickets())
 	mm := m.(model)
 	mm.busy = true
-	out := press(mm, "j", "Y").View()
-	if len(*copied) != 0 || !strings.Contains(out, "busy: wait for the current action") {
-		t.Errorf("copied %v\n%s", *copied, out)
+	out := press(mm, "j", "t").View()
+	if len(*got) != 0 || strings.Contains(out, "Transition A-1") || !strings.Contains(out, "busy: wait for the current action") {
+		t.Errorf("got %v\n%s", *got, out)
 	}
 }
 
-func TestAppShowsWorkingUntilActionEnds(t *testing.T) {
-	m, copied := setupActions(t, fixtureTickets())
-	m = press(m, "j")
-	// Update without running the command, so the action is still in flight.
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Y")})
+func TestAppSafeActionRunsWhileBusy(t *testing.T) {
+	copied := &[]string{}
+	rec := func(s string) error { *copied = append(*copied, s); return nil }
+	d := Detail{Key: "A-1", Description: "the description"}
+	var m tea.Model = newModel(func() ([]Ticket, error) { return fixtureTickets(), nil }, []Action{showDetail(func(string) (Detail, error) { return d, nil }), copyURL("https://x.atlassian.net", rec)})
+	m = press(send(m, m.Init()()), "j")
+	// Update without running the command, so the detail fetch is still in flight.
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
 	if !strings.Contains(m.View(), "working…") {
 		t.Errorf("working status missing:\n%s", m.View())
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
 	if !strings.Contains(m.View(), "busy: wait for the current action") {
-		t.Errorf("second action not refused:\n%s", m.View())
+		t.Errorf("second unsafe action not refused:\n%s", m.View())
 	}
-	m = send(m, cmd())
-	out := m.View()
-	if strings.Join(*copied, "|") != "https://x.atlassian.net/browse/A-1" || !strings.Contains(out, "copied https://x.atlassian.net/browse/A-1") || strings.Contains(out, "working…") {
-		t.Errorf("copied %v\n%s", *copied, out)
+	m = press(m, "Y")
+	if strings.Join(*copied, "|") != "https://x.atlassian.net/browse/A-1" || !m.(model).busy {
+		t.Errorf("safe action should run and keep the lock: %v busy=%v", *copied, m.(model).busy)
 	}
-	if press(m, "y"); strings.Join(*copied, "|") != "https://x.atlassian.net/browse/A-1|feature/A-1-login" {
-		t.Errorf("busy not cleared: %v", *copied)
+	if m = send(m, cmd()); !strings.Contains(m.View(), "the description") || m.(model).busy {
+		t.Errorf("fetch should finish and unlock:\n%s", m.View())
 	}
 }
 
@@ -362,7 +408,8 @@ func setupTicketActions(t *testing.T, ts []Ticket) (tea.Model, *[]string) {
 	rec := func(s string) error { *got = append(*got, s); return nil }
 	list := func(key string) ([]Transition, error) {
 		return []Transition{{ID: "11", Name: "Review", To: "In Review"}, {ID: "21", Name: "Reopen", To: "To Do"},
-			{ID: "22", Name: "Back", To: "To Do"}, {ID: "31", Name: "Close", To: "Done", NeedsFields: true}}, nil
+			{ID: "22", Name: "Back", To: "To Do"}, {ID: "31", Name: "Close", To: "Done", NeedsFields: true},
+			{ID: "41", Name: "Finish", To: "Done", ToCategory: "done"}}, nil
 	}
 	apply := func(key, id string) error { *got = append(*got, "transition "+key+" "+id); return nil }
 	users := func(key string) ([]User, error) { return []User{{AccountID: "u1", Name: "Ann"}}, nil }
@@ -381,7 +428,7 @@ func TestAppTransitionUpdatesRow(t *testing.T) {
 	m, got := setupTicketActions(t, fixtureTickets())
 	m = press(m, "j", "t")
 	out := m.View()
-	for _, s := range []string{"Transition A-1 [In Progress]", "> In Review", "Reopen → To Do", "Back → To Do", "  Done"} {
+	for _, s := range []string{"Transition A-1 [In Progress]", "> In Review", "Reopen → To Do", "Back → To Do", "Close → Done", "Finish → Done"} {
 		if !strings.Contains(out, s) {
 			t.Fatalf("missing %q in\n%s", s, out)
 		}
@@ -397,6 +444,31 @@ func TestAppTransitionNeedingFieldsOpensBrowser(t *testing.T) {
 	out := press(m, "j", "t", "G", "j", "j", "j", "enter").View()
 	if strings.Join(*got, "|") != "https://x.atlassian.net/browse/A-1" || !strings.Contains(out, `A-1: "Close" needs fields, opened in browser`) || !strings.Contains(out, "[In Progress]") {
 		t.Errorf("got %v\n%s", *got, out)
+	}
+}
+
+func TestAppTicketLeavingListStaysDimmed(t *testing.T) {
+	m, _ := setupTicketActions(t, fixtureTickets())
+	out := press(m, "j", "t", "j", "j", "j", "j", "enter").View()
+	if !strings.Contains(out, "── ▾ Done (1)") || !strings.Contains(out, "A-1 [Done] Login page — gone on refresh") {
+		t.Errorf("done ticket should move and dim:\n%s", out)
+	}
+	for _, c := range []struct {
+		keys []string
+		note string
+	}{
+		{[]string{"j", "enter"}, "Login page — unassigned · gone on refresh"},
+		{[]string{"j", "j", "enter"}, "Login page — → Ann · gone on refresh"},
+		{[]string{"enter"}, ""},
+	} {
+		m, _ := setupTicketActions(t, fixtureTickets())
+		out := press(m, append([]string{"j", "a"}, c.keys...)...).View()
+		if c.note == "" && strings.Contains(out, "gone on refresh") || c.note != "" && !strings.Contains(out, c.note) {
+			t.Errorf("want %q:\n%s", c.note, out)
+		}
+		if out := press(m, append(append([]string{"j", "a"}, c.keys...), "r")...).View(); strings.Contains(out, "gone on refresh") {
+			t.Errorf("refresh should clear the note:\n%s", out)
+		}
 	}
 }
 

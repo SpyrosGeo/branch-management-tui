@@ -92,8 +92,7 @@ func TestCopyBranch(t *testing.T) {
 	notify := func(s string) { last = s }
 	for _, c := range []ActionContext{
 		{Ticket: &ts[0], Branch: &ts[0].Branches[1], Notify: notify},
-		{Ticket: &ts[0], Notify: notify},
-		{Ticket: &ts[1], Notify: notify},
+		{Ticket: &ts[0], Choice: 0, Notify: notify},
 	} {
 		if err := a.Run(c); err != nil {
 			t.Fatal(err)
@@ -102,7 +101,7 @@ func TestCopyBranch(t *testing.T) {
 	if !reflect.DeepEqual(copied, []string{"A-1-api", "feature/A-1-login"}) {
 		t.Errorf("copied %v", copied)
 	}
-	if last != "B-2: nothing to copy" {
+	if last != "copied feature/A-1-login" {
 		t.Errorf("last notify %q", last)
 	}
 	if as, err := withKeymap([]Action{a}, map[string]string{"copy-branch": "c"}); err != nil || as[0].Key != "c" {
