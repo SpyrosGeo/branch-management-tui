@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -132,24 +133,19 @@ func (j *Jira) get(path string, out any) error { return j.do("GET", path, nil, o
 
 // do sends body as JSON when set and decodes the response into out when set.
 func (j *Jira) do(method, path string, body, out any) error {
-	var r io.Reader
+	var data []byte
 	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
+		var err error
+		if data, err = json.Marshal(body); err != nil {
 			return &JiraError{Msg: err.Error()}
 		}
-		r = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, j.baseURL+path, r)
-	if err != nil {
-		return &JiraError{Msg: err.Error()}
+	res, err := j.send(method, path, data)
+	if err == nil && res.StatusCode == http.StatusTooManyRequests { // rate limited: wait as told, then retry once
+		res.Body.Close()
+		time.Sleep(retryAfter(res.Header.Get("Retry-After")))
+		res, err = j.send(method, path, data)
 	}
-	req.Header.Set("Authorization", j.auth)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	res, err := j.client.Do(req)
 	if err != nil {
 		return &JiraError{Msg: fmt.Sprintf("Network error reaching %s: %v", j.baseURL, err)}
 	}
@@ -164,6 +160,32 @@ func (j *Jira) do(method, path string, body, out any) error {
 		return nil
 	}
 	return json.NewDecoder(res.Body).Decode(out)
+}
+
+func (j *Jira) send(method, path string, data []byte) (*http.Response, error) {
+	var r io.Reader
+	if data != nil {
+		r = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, j.baseURL+path, r)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", j.auth)
+	req.Header.Set("Accept", "application/json")
+	if data != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return j.client.Do(req)
+}
+
+// retryAfter reads a Retry-After header in seconds: 1s when missing or unparsable, at most 10s so the UI never stalls long.
+func retryAfter(h string) time.Duration {
+	n, err := strconv.Atoi(strings.TrimSpace(h))
+	if err != nil || n < 0 {
+		return time.Second
+	}
+	return min(time.Duration(n)*time.Second, 10*time.Second)
 }
 
 // SearchTickets returns tickets without branches, following nextPageToken.

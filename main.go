@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -14,7 +15,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "branch-tui: %v\n", err)
 		os.Exit(1)
 	}
-	jira := createJira(cfg, http.DefaultClient)
+	jira := createJira(cfg, &http.Client{Timeout: 20 * time.Second}) // no timeout would leave a hung request holding the busy lock
 	load := func() ([]Ticket, error) {
 		ts, err := loadTickets(jira.SearchTickets, jira.Branches, jira.PullRequests, cfg.JQL)
 		if me, merr := jira.Myself(); merr == nil { // unknown: every assignee's name shows

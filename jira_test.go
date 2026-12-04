@@ -87,6 +87,47 @@ func TestUnauthorizedNamesEnvVars(t *testing.T) {
 	}
 }
 
+func TestRateLimitRetriesOnceWithBody(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if len(bodies) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(429)
+		}
+	}))
+	defer srv.Close()
+	if err := createJira(Config{BaseURL: srv.URL}, srv.Client()).Assign("A-1", "u"); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 2 || bodies[1] != bodies[0] || bodies[1] == "" {
+		t.Errorf("bodies %q", bodies)
+	}
+}
+
+func TestRateLimitGivesUpAfterOneRetry(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(429)
+	}))
+	defer srv.Close()
+	err := createJira(Config{BaseURL: srv.URL}, srv.Client()).Assign("A-1", "u")
+	if calls != 2 || err == nil || !strings.Contains(err.Error(), "429") {
+		t.Errorf("calls %d err %v", calls, err)
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	for h, want := range map[string]time.Duration{"": time.Second, "x": time.Second, "-1": time.Second, "3": 3 * time.Second, "999": 10 * time.Second} {
+		if got := retryAfter(h); got != want {
+			t.Errorf("%q: %v want %v", h, got, want)
+		}
+	}
+}
+
 func TestLoadTicketsKeepsFailuresAndCapsConcurrency(t *testing.T) {
 	var found []Ticket
 	for i := range 12 {
