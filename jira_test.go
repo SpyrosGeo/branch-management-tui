@@ -31,6 +31,9 @@ func TestSearchTicketsPaginatesWithAuth(t *testing.T) {
 	var auth string
 	j := serveFixture(t, func(w http.ResponseWriter, r *http.Request) string {
 		auth = r.Header.Get("Authorization")
+		if f := r.URL.Query().Get("fields"); !strings.Contains(f, "issuetype") {
+			t.Errorf("fields %q", f)
+		}
 		if r.URL.Query().Get("nextPageToken") == "page2" {
 			return "search-page2.json"
 		}
@@ -49,6 +52,9 @@ func TestSearchTicketsPaginatesWithAuth(t *testing.T) {
 	}
 	if tk := tickets[1]; tk.Status != "Ready For QA" || tk.StatusCategory != "indeterminate" || tk.Assignee == nil || *tk.Assignee != (User{"u9", "Ann"}) {
 		t.Errorf("ticket %+v", tk)
+	}
+	if tickets[1].Type != "Bug" || tickets[0].Type != "" {
+		t.Errorf("types %q %q", tickets[0].Type, tickets[1].Type)
 	}
 	if tickets[0].Assignee != nil {
 		t.Errorf("unassigned ticket got %+v", tickets[0].Assignee)

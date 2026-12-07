@@ -34,6 +34,7 @@ func main() {
 		transitionTicket(cfg.BaseURL, cfg.StatusTargets, jira.Transitions, jira.Transition, openBrowser),
 		assignTicket(jira.AssignableUsers, jira.Myself, jira.Assign),
 		openPR(cfg.PRTargets, openBrowser),
+		newBranch(openBrowser),
 	}, cfg.Keymap)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "branch-tui: %v\n", err)

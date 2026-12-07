@@ -52,8 +52,11 @@ type searchResponse struct {
 		ID     string `json:"id"`
 		Key    string `json:"key"`
 		Fields struct {
-			Summary  string     `json:"summary"`
-			Status   jiraStatus `json:"status"`
+			Summary   string     `json:"summary"`
+			Status    jiraStatus `json:"status"`
+			IssueType struct {
+				Name string `json:"name"`
+			} `json:"issuetype"`
 			Assignee *struct {
 				AccountID   string `json:"accountId"`
 				DisplayName string `json:"displayName"`
@@ -193,7 +196,7 @@ func (j *Jira) SearchTickets(jql string) ([]Ticket, error) {
 	var out []Ticket
 	pageToken := ""
 	for {
-		q := url.Values{"jql": {jql}, "fields": {"summary,status,assignee"}, "maxResults": {"100"}}
+		q := url.Values{"jql": {jql}, "fields": {"summary,status,assignee,issuetype"}, "maxResults": {"100"}}
 		if pageToken != "" {
 			q.Set("nextPageToken", pageToken)
 		}
@@ -202,7 +205,7 @@ func (j *Jira) SearchTickets(jql string) ([]Ticket, error) {
 			return nil, err
 		}
 		for _, i := range data.Issues {
-			t := Ticket{ID: i.ID, Key: i.Key, Summary: stripControl(i.Fields.Summary), Status: i.Fields.Status.Name, StatusCategory: i.Fields.Status.Category.Key}
+			t := Ticket{ID: i.ID, Key: i.Key, Summary: stripControl(i.Fields.Summary), Status: i.Fields.Status.Name, Type: stripControl(i.Fields.IssueType.Name), StatusCategory: i.Fields.Status.Category.Key}
 			if a := i.Fields.Assignee; a != nil {
 				t.Assignee = &User{AccountID: a.AccountID, Name: stripControl(a.DisplayName)}
 			}

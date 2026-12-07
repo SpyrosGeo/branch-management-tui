@@ -1,6 +1,6 @@
 # Plan: business-logic, keybind and UI improvements
 
-Agreed in a design review (2026-12-03). Four phases, done in order. Each phase is one reviewable change.
+Agreed in a design review (2026-12-03); Phases E and F added 2026-12-07. Six phases, done in order. Each phase is one reviewable change.
 
 Every phase:
 
@@ -153,6 +153,99 @@ Every phase:
 
 - `@x`: the branch is merged into `x`. `!x`: the branch is not merged into `x`. `x` is any target name, not only a `prTargets` entry.
 - Terms and plain text are combined with AND. Merge terms match branch rows, and a ticket shows when any of its branches match. A ticket with no branches fails every merge term.
+
+---
+
+## Phase E: new branch
+
+Start work on a ticket by opening Bitbucket Cloud's create-branch page, like the other open-in-browser actions. Bitbucket suggests the branch name and type, and the user picks the repo on the page.
+
+### E1. Fetch the issue type (`jira.go`, `types.go`)
+
+- Search `fields=summary,status,assignee,issuetype`. Parse `issuetype.name` into a new `Ticket.Type`.
+- Update the `testdata/search-page*.json` fixtures and `jira_test.go`.
+
+### E2. `createBranchURL` (`actions.go`)
+
+- `createBranchURL(t *Ticket)` returns `https://bitbucket.org/branch/create?` with `issueKey`, `issueType` and `issueSummary`, form-encoded with `url.Values`. `issueType` is left out when `Type` is empty.
+- This is the link Jira's own "Create branch" opens. The parameters are undocumented, so the function carries a `shortcut:` comment and is the one place to swap if they change.
+- `issueType` lets Bitbucket's branching model suggest `feature/` or `bugfix/`.
+- The URL cannot carry a repo or a source branch. The page asks for both.
+
+### E3. `new-branch` action
+
+- ID `new-branch`, key `n`, label "create branch in Bitbucket", short `new branch`.
+- `On: OnTicket`, `Safe: true`. It shows on every ticket, including tickets that already have branches, for example when a second repo needs one.
+- No Jira writes: it does not transition or assign the ticket. `t` and `a` do that.
+- Status line: `opened create-branch for PROJ-123 · r to refresh once created`. Nothing refreshes automatically.
+- Append it to the action list in `main.go`. The keymap, footer and help overlay pick it up.
+
+### Tests
+
+- `createBranchURL` encodes the summary and leaves out an empty type.
+- The action opens the URL and shows the status message.
+- `n` acts on the row's ticket from a branch row, and on the popup's ticket inside the popup.
+- `issuetype` is parsed from the fixture.
+
+### Docs
+
+- README: `n` in Keys, `new-branch` in the `keymap` example.
+- GLOSSARY: no new terms.
+
+---
+
+## Phase F: auto-refresh and "last refreshed"
+
+The list reloads on its own every few minutes, and shows how old it is.
+
+### F1. `refreshMinutes` config (`config.go`)
+
+- Optional. A whole number ≥ 0, default `5`. `0` turns auto-refresh off.
+- The app refuses to start on any other value, with `refreshMinutes: must be a whole number ≥ 0`. The error style matches the `statusTargets` check.
+
+### F2. Refresh time (`app.go`)
+
+- The model keeps the time of the last successful load as `refreshedAt`. A failed load leaves it unchanged.
+- The clock is injected, so tests control time.
+
+### F3. Timer
+
+- One `tea.Tick` every minute redraws the age and starts a refresh when one is due.
+- A refresh is due when `refreshMinutes` have passed since the last load finished: the first load, `r`, or an earlier auto-refresh. So the interval restarts after every refresh, and a refresh never fires right after `r`.
+- A due refresh waits while a picker is open, an action that is not `Safe` is running, or the filter is being typed. It fires on the first tick after that ends, so up to one minute late.
+- It runs under the detail popup and the help overlay.
+- No refresh starts while one is already running.
+
+### F4. Display
+
+- The right end of the filter line shows the age: `updated just now` under a minute, `updated 3m ago`, `updated 2h 5m ago` from an hour on. Nothing shows before the first successful load.
+- While a load runs (`r` or automatic), the same spot shows `refreshing…`.
+- The status line is no longer cleared by `r` and no longer shows `refreshing…`, so the last action's result stays.
+- A failed refresh keeps the old list and shows its error in the status line. The age keeps growing; there is no extra stale warning and no retry before the next interval.
+
+### F5. Status after a refresh
+
+- A successful refresh clears a status that came from an earlier failed refresh (load error or lookup failures). Action results and action errors stay until something replaces them.
+- Tickets an action dimmed (assigned away, moved to done) disappear on any refresh, as with `r` today.
+
+### Out of scope
+
+- Pausing while the terminal window is unfocused (`tea.WithReportFocus`). Possible later.
+
+### Tests
+
+- Age format: just now, minutes, hours and minutes, and nothing before the first load.
+- A tick before the interval does not refresh; a tick after it does.
+- A due refresh waits for an open picker, a running unsafe action and filter typing, then fires on the next tick.
+- `r` restarts the interval.
+- A failed refresh keeps the list and the age, and shows the error.
+- A successful refresh clears a refresh error but keeps an action result.
+- `refreshMinutes`: default 5, 0 accepted, negative and non-whole values refused.
+
+### Docs
+
+- README: `refreshMinutes` in the config example and its description; a line on the refresh age next to `r` in Keys.
+- GLOSSARY: no new terms.
 
 ---
 

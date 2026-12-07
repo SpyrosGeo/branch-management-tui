@@ -23,6 +23,7 @@ type Ticket struct {
 	Key     string
 	Summary string
 	Status  string
+	Type    string // issue type name, e.g. "Bug"; empty when unknown
 	// StatusCategory is Jira's category key for Status: "new", "indeterminate" or "done"; empty when unknown.
 	StatusCategory string
 	Assignee       *User // nil when unassigned

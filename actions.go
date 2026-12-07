@@ -104,6 +104,34 @@ func bitbucketURL(b *Branch) (string, error) {
 	return "https://bitbucket.org/" + b.Repo + "/branch/" + strings.Join(parts, "/"), nil
 }
 
+// createBranchURL is the Bitbucket Cloud page Jira's own "Create branch" link opens; the user picks the repo there.
+// shortcut: the query parameters are undocumented, swap this function if Bitbucket changes them.
+func createBranchURL(t *Ticket) string {
+	q := url.Values{"issueKey": {t.Key}, "issueSummary": {t.Summary}}
+	if t.Type != "" { // lets Bitbucket's branching model suggest feature/ or bugfix/
+		q.Set("issueType", t.Type)
+	}
+	return "https://bitbucket.org/branch/create?" + q.Encode()
+}
+
+// newBranch opens Bitbucket's create-branch page for the ticket; it shows on every ticket, since a second repo may need a branch.
+func newBranch(open func(string) error) Action {
+	return Action{
+		ID:    "new-branch",
+		Key:   "n",
+		Label: "create branch in Bitbucket",
+		Short: "new branch",
+		Safe:  true,
+		Run: func(c ActionContext) error {
+			if err := open(createBranchURL(c.Ticket)); err != nil {
+				return err
+			}
+			c.Notify("opened create-branch for " + c.Ticket.Key + " · r to refresh once created")
+			return nil
+		},
+	}
+}
+
 func openBitbucket(open func(string) error) Action {
 	return Action{
 		ID:     "open-bitbucket",

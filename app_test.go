@@ -824,3 +824,37 @@ func TestPRLabelDate(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateBranchURL(t *testing.T) {
+	got := createBranchURL(&Ticket{Key: "A-1", Type: "Bug", Summary: "Login & signup fail"})
+	if want := "https://bitbucket.org/branch/create?issueKey=A-1&issueSummary=Login+%26+signup+fail&issueType=Bug"; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	if got := createBranchURL(&Ticket{Key: "B-2", Summary: "Cart"}); got != "https://bitbucket.org/branch/create?issueKey=B-2&issueSummary=Cart" {
+		t.Errorf("empty type should be left out: %q", got)
+	}
+}
+
+func TestAppNewBranch(t *testing.T) {
+	opened := &[]string{}
+	actions := []Action{
+		newBranch(func(u string) error { *opened = append(*opened, u); return nil }),
+		showDetail(func(key string) (Detail, error) { return Detail{Key: key, Summary: "Cart"}, nil }),
+	}
+	m := newModel(func() ([]Ticket, error) { return fixtureTickets(), nil }, actions)
+	m2 := send(m, m.Init()())
+	out := press(m2, "j", "j", "n").View()
+	if len(*opened) != 1 || !strings.Contains((*opened)[0], "issueKey=A-1&") {
+		t.Errorf("a branch row should act on its ticket: %v", *opened)
+	}
+	if !strings.Contains(out, "opened create-branch for A-1 · r to refresh once created") {
+		t.Errorf("status missing:\n%s", out)
+	}
+	if !strings.Contains(press(m2, "G").View(), "n new branch") {
+		t.Error("footer should offer n on a ticket with no branch")
+	}
+	press(m2, "G", "enter", "n")
+	if len(*opened) != 2 || !strings.Contains((*opened)[1], "issueKey=B-2&") {
+		t.Errorf("n in the popup should act on the popup's ticket: %v", *opened)
+	}
+}
